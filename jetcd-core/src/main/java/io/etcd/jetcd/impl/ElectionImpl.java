@@ -141,7 +141,13 @@ final class ElectionImpl extends Impl implements Election {
         stubWithLeader().observeWithHandler(request,
             value -> listener.onNext(new LeaderResponse(value, namespace)),
             ignored -> listener.onCompleted(),
-            error -> listener.onError(toEtcdException(error)));
+            error -> {
+                if (connectionManager().isClosing()) {
+                    listener.onCompleted();
+                } else {
+                    listener.onError(toEtcdException(error));
+                }
+            });
     }
 
     @Override

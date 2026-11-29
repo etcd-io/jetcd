@@ -62,7 +62,7 @@ public interface Election extends CloseableClient {
 
     /**
      * Listens to election proclamations in-order as made by the election's
-     * elected leaders.
+     * elected leaders. Closing the owning client completes the observation.
      *
      * @param electionName election name
      * @param listener     listener

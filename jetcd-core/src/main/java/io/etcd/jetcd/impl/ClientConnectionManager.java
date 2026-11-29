@@ -45,6 +45,7 @@ final class ClientConnectionManager {
     private final AuthCredential credential;
     private volatile Vertx vertx;
     private volatile ManagedChannel managedChannel;
+    private volatile boolean closing;
 
     ClientConnectionManager(ClientBuilder builder) {
         this(builder, null);
@@ -119,8 +120,13 @@ final class ClientConnectionManager {
         return stub;
     }
 
+    boolean isClosing() {
+        return closing;
+    }
+
     void close() {
         synchronized (lock) {
+            closing = true;
             if (managedChannel != null) {
                 managedChannel.shutdownNow();
             }

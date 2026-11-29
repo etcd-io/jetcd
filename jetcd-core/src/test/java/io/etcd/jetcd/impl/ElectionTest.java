@@ -198,6 +198,42 @@ public class ElectionTest {
     }
 
     @Test
+    public void testObserveCompletesWhenClientCloses() throws Exception {
+        ByteSequence electionName = ByteSequence.from(randomString(), StandardCharsets.UTF_8);
+        ByteSequence proposal = ByteSequence.from(randomString(), StandardCharsets.UTF_8);
+        long leaseId = leaseClient.grant(20).get(OPERATION_TIMEOUT, TimeUnit.SECONDS).getID();
+        CompletableFuture<LeaderResponse> observed = new CompletableFuture<>();
+        CompletableFuture<Void> terminal = new CompletableFuture<>();
+
+        try {
+            electionClient.campaign(electionName, leaseId, proposal).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            try (Client observingClient = TestUtil.client(cluster).build()) {
+                observingClient.getElectionClient().observe(electionName, new Election.Listener() {
+                    @Override
+                    public void onNext(LeaderResponse response) {
+                        observed.complete(response);
+                    }
+
+                    @Override
+                    public void onError(Throwable error) {
+                        observed.completeExceptionally(error);
+                        terminal.completeExceptionally(error);
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                        terminal.complete(null);
+                    }
+                });
+                assertThat(observed.get(OPERATION_TIMEOUT, TimeUnit.SECONDS).getKv().getValue()).isEqualTo(proposal);
+            }
+            terminal.get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+        } finally {
+            leaseClient.revoke(leaseId).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     public void testObserveExistingLeader() throws Exception {
         final AtomicInteger electionsSeen = new AtomicInteger(0);
         ByteSequence electionName = ByteSequence.from(randomString(), StandardCharsets.UTF_8);
