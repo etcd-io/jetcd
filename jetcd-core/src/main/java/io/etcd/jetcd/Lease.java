@@ -60,7 +60,8 @@ public interface Lease extends CloseableClient {
     CompletableFuture<LeaseRevokeResponse> revoke(long leaseId);
 
     /**
-     * keep alive one lease only once.
+     * Renews a lease once. A retryable RPC failure may trigger another attempt
+     * according to the client retry policy.
      *
      * @param  leaseId id of lease to keep alive once
      * @return         The keep alive response

@@ -34,6 +34,7 @@ import io.etcd.jetcd.api.LeaseKeepAliveResponse;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.support.Observers;
 import io.etcd.jetcd.test.GrpcServerExtension;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -112,15 +113,48 @@ public class LeaseKeepAliveStreamEndTest {
         assertThatThrownBy(() -> renewal.get(TTL_SECONDS, TimeUnit.SECONDS)).hasCauseInstanceOf(EtcdException.class);
     }
 
+    @Test
+    public void keepAliveOnceRetriesAnUnavailableStream() throws Exception {
+        leaseService.failFirstStreamWith(Status.UNAVAILABLE);
+
+        var renewal = leaseClient.keepAliveOnce(FIRST_LEASE_ID).get(TTL_SECONDS, TimeUnit.SECONDS);
+
+        assertThat(renewal.getID()).isEqualTo(FIRST_LEASE_ID);
+        assertThat(renewal.getTTL()).isEqualTo(TTL_SECONDS);
+        assertThat(leaseService.streamsOpened()).isEqualTo(2);
+        assertThat(leaseService.requestsReceived()).isEqualTo(2);
+    }
+
+    @Test
+    public void keepAliveOnceDoesNotRetryAnInvalidRequest() {
+        leaseService.failFirstStreamWith(Status.INVALID_ARGUMENT);
+
+        var renewal = leaseClient.keepAliveOnce(FIRST_LEASE_ID);
+
+        assertThatThrownBy(() -> renewal.get(TTL_SECONDS, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(io.grpc.StatusRuntimeException.class);
+        assertThat(leaseService.streamsOpened()).isEqualTo(1);
+    }
+
     /**
      * A lease service that answers every keep-alive request with {@link #TTL_SECONDS}, and can end the first
      * {@code LeaseKeepAlive} stream it is opened with status OK.
      */
     private static final class StreamEndingLease extends LeaseImplBase {
         private final AtomicInteger streamsOpened = new AtomicInteger();
+        private final AtomicInteger requestsReceived = new AtomicInteger();
+        private volatile Status firstStreamFailure;
         private volatile boolean endFirstStream;
         private volatile boolean respondBeforeEnding;
         private volatile boolean firstStreamEnded;
+
+        void failFirstStreamWith(Status status) {
+            firstStreamFailure = status;
+        }
+
+        int requestsReceived() {
+            return requestsReceived.get();
+        }
 
         void endFirstStreamAfterFirstResponse() {
             endFirstStream = true;
@@ -142,7 +176,9 @@ public class LeaseKeepAliveStreamEndTest {
 
         @Override
         public StreamObserver<LeaseKeepAliveRequest> leaseKeepAlive(StreamObserver<LeaseKeepAliveResponse> responses) {
-            boolean endThisStream = streamsOpened.incrementAndGet() == 1 && endFirstStream;
+            boolean firstStream = streamsOpened.incrementAndGet() == 1;
+            boolean endThisStream = firstStream && endFirstStream;
+            Status failure = firstStream ? firstStreamFailure : null;
 
             return new StreamObserver<LeaseKeepAliveRequest>() {
                 private boolean ended;
@@ -150,6 +186,12 @@ public class LeaseKeepAliveStreamEndTest {
                 @Override
                 public synchronized void onNext(LeaseKeepAliveRequest request) {
                     if (ended) {
+                        return;
+                    }
+                    requestsReceived.incrementAndGet();
+                    if (failure != null) {
+                        ended = true;
+                        responses.onError(failure.asRuntimeException());
                         return;
                     }
                     if (!endThisStream || respondBeforeEnding) {
