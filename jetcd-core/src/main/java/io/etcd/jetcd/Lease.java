@@ -61,7 +61,7 @@ public interface Lease extends CloseableClient {
 
     /**
      * Renews a lease once. A retryable RPC failure may trigger another attempt
-     * according to the client retry policy.
+     * according to the client retry policy. Closing the lease client prevents further attempts.
      *
      * @param  leaseId id of lease to keep alive once
      * @return         The keep alive response

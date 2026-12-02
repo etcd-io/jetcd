@@ -149,6 +149,9 @@ final class LeaseImpl extends Impl implements Lease {
 
     @Override
     public CompletableFuture<LeaseKeepAliveResponse> keepAliveOnce(long leaseId) {
+        if (closed) {
+            return CompletableFuture.failedFuture(newClosedLeaseClientException());
+        }
         LeaseKeepAliveRequest request = LeaseKeepAliveRequest.newBuilder().setID(leaseId).build();
         return Failsafe
             .with(this.<LeaseKeepAliveResponse> retryPolicy(Errors::isRetryableForSafeRedoOp))
@@ -157,6 +160,9 @@ final class LeaseImpl extends Impl implements Lease {
     }
 
     private CompletableFuture<LeaseKeepAliveResponse> renewLeaseOnce(LeaseKeepAliveRequest request) {
+        if (closed) {
+            return CompletableFuture.failedFuture(newClosedLeaseClientException());
+        }
         CompletableFuture<LeaseKeepAliveResponse> future = new CompletableFuture<>();
         leaseStub.leaseKeepAliveWithHandler(
             stream -> stream.end(request),
