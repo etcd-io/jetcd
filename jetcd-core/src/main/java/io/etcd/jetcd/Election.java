@@ -70,6 +70,18 @@ public interface Election extends CloseableClient {
     void observe(ByteSequence electionName, Listener listener);
 
     /**
+     * Listens to election proclamations until the returned observation is closed or the stream ends.
+     * Closing the observation completes its listener and does not close the election client.
+     *
+     * @param  electionName election name
+     * @param  listener     listener
+     * @return              handle for this observation
+     */
+    default CloseableClient observeWithCancel(ByteSequence electionName, Listener listener) {
+        throw new UnsupportedOperationException("Cancellable election observation is not supported");
+    }
+
+    /**
      * Resign releases election leadership so other campaigners may acquire
      * leadership on the election.
      *
