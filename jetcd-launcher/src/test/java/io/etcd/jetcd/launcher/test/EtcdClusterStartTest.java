@@ -27,9 +27,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class EtcdClusterStartTest {
 
     @Test
-    public void testStartEtcd() throws Exception {
+    public void testStartEtcdWithoutMountByDefault() {
         try (EtcdCluster etcd = Etcd.builder().withClusterName(getClass().getSimpleName()).build()) {
             etcd.start();
+
+            var containers = etcd.containers();
+            assertFalse(containers.isEmpty(), "Expected the etcd container to start");
+            containers.forEach(container -> assertFalse(container.hasDataDirectoryMounted(), "Data directory was mounted"));
         }
     }
 

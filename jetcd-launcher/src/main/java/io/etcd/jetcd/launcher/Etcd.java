@@ -57,7 +57,7 @@ public final class Etcd {
         private boolean debug = false;
         private List<String> additionalArgs;
         private Network network;
-        private boolean shouldMountDataDirectory = true;
+        private boolean shouldMountDataDirectory;
         private String user;
 
         public Builder withClusterName(String clusterName) {
@@ -119,6 +119,13 @@ public final class Etcd {
                 user);
         }
 
+        /**
+         * Controls whether the container data directory is bind-mounted from the host.
+         * By default, the data directory is inside the container.
+         *
+         * @param  shouldMountDataDirectory whether to use a host bind mount
+         * @return                          this builder
+         */
         public Builder withMountedDataDirectory(boolean shouldMountDataDirectory) {
             this.shouldMountDataDirectory = shouldMountDataDirectory;
             return this;
