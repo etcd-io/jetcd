@@ -17,6 +17,7 @@
 package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Election;
@@ -32,8 +33,10 @@ import io.etcd.jetcd.election.NoLeaderException;
 import io.etcd.jetcd.election.NotLeaderException;
 import io.etcd.jetcd.election.ProclaimResponse;
 import io.etcd.jetcd.election.ResignResponse;
+import io.etcd.jetcd.support.CloseableClient;
 import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Util;
+import io.grpc.Context;
 import io.grpc.StatusRuntimeException;
 
 import com.google.protobuf.ByteString;
@@ -142,6 +145,57 @@ final class ElectionImpl extends Impl implements Election {
             value -> listener.onNext(new LeaderResponse(value, namespace)),
             ignored -> listener.onCompleted(),
             error -> listener.onError(toEtcdException(error)));
+    }
+
+    @Override
+    public CloseableClient observeWithCancel(ByteSequence electionName, Listener listener) {
+        requireNonNull(electionName, "election name should not be null");
+        requireNonNull(listener, "listener should not be null");
+        Context.CancellableContext observation = Context.current().withCancellation();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        try {
+            observation.run(() -> observe(electionName, new Listener() {
+                @Override
+                public void onNext(LeaderResponse response) {
+                    if (!cancelled.get()) {
+                        listener.onNext(response);
+                    }
+                }
+
+                @Override
+                public void onError(Throwable throwable) {
+                    if (cancelled.get()) {
+                        onCompleted();
+                        return;
+                    }
+                    try {
+                        listener.onError(throwable);
+                    } finally {
+                        observation.close();
+                    }
+                }
+
+                @Override
+                public void onCompleted() {
+                    try {
+                        listener.onCompleted();
+                    } finally {
+                        observation.close();
+                    }
+                }
+            }));
+        } catch (RuntimeException | Error error) {
+            observation.close();
+            throw error;
+        }
+        return new CloseableClient() {
+            @Override
+            public void close() {
+                if (cancelled.compareAndSet(false, true)) {
+                    observation.close();
+                }
+            }
+        };
     }
 
     @Override
