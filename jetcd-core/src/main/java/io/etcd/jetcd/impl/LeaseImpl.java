@@ -24,7 +24,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.api.LeaseGrantRequest;
@@ -40,9 +39,12 @@ import io.etcd.jetcd.lease.LeaseRevokeResponse;
 import io.etcd.jetcd.lease.LeaseTimeToLiveResponse;
 import io.etcd.jetcd.options.LeaseOption;
 import io.etcd.jetcd.support.CloseableClient;
+import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Util;
 import io.grpc.stub.StreamObserver;
 import io.vertx.core.streams.WriteStream;
+
+import dev.failsafe.Failsafe;
 
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newClosedLeaseClientException;
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newEtcdException;
@@ -147,29 +149,35 @@ final class LeaseImpl extends Impl implements Lease {
 
     @Override
     public CompletableFuture<LeaseKeepAliveResponse> keepAliveOnce(long leaseId) {
-        final AtomicReference<WriteStream<LeaseKeepAliveRequest>> ref = new AtomicReference<>();
-        final CompletableFuture<LeaseKeepAliveResponse> future = new CompletableFuture<>();
-        final LeaseKeepAliveRequest req = LeaseKeepAliveRequest.newBuilder().setID(leaseId).build();
+        if (closed) {
+            return CompletableFuture.failedFuture(newClosedLeaseClientException());
+        }
+        LeaseKeepAliveRequest request = LeaseKeepAliveRequest.newBuilder().setID(leaseId).build();
+        return Failsafe
+            .with(this.<LeaseKeepAliveResponse> retryPolicy(Errors::isRetryableForSafeRedoOp))
+            .with(connectionManager().getExecutorService())
+            .getStageAsync(() -> renewLeaseOnce(request));
+    }
 
-        leaseStub
-            .leaseKeepAliveWithHandler(
-                s -> {
-                    ref.set(s);
-                    s.write(req);
-                },
-                r -> {
-                    if (r.getTTL() != 0) {
-                        future.complete(new LeaseKeepAliveResponse(r));
-                    } else {
-                        future.completeExceptionally(
-                            newEtcdException(ErrorCode.NOT_FOUND, "etcdserver: requested lease not found"));
-                    }
-                },
-                ignored -> future.completeExceptionally(
-                    newEtcdException(ErrorCode.UNAVAILABLE, "keep alive stream ended without a response")),
-                future::completeExceptionally);
-
-        return future.whenComplete((r, t) -> ref.get().end(req));
+    private CompletableFuture<LeaseKeepAliveResponse> renewLeaseOnce(LeaseKeepAliveRequest request) {
+        if (closed) {
+            return CompletableFuture.failedFuture(newClosedLeaseClientException());
+        }
+        CompletableFuture<LeaseKeepAliveResponse> future = new CompletableFuture<>();
+        leaseStub.leaseKeepAliveWithHandler(
+            stream -> stream.end(request),
+            response -> {
+                if (response.getTTL() != 0) {
+                    future.complete(new LeaseKeepAliveResponse(response));
+                } else {
+                    future.completeExceptionally(
+                        newEtcdException(ErrorCode.NOT_FOUND, "etcdserver: requested lease not found"));
+                }
+            },
+            ignored -> future.completeExceptionally(
+                newEtcdException(ErrorCode.UNAVAILABLE, "keep alive stream ended without a response")),
+            future::completeExceptionally);
+        return future;
     }
 
     @Override
