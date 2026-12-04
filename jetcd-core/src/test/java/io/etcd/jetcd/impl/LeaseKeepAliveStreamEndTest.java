@@ -127,6 +127,22 @@ public class LeaseKeepAliveStreamEndTest {
     }
 
     @Test
+    public void keepAliveOnceDoesNotRetryWhenRetriesAreDisabled() {
+        leaseService.failFirstStreamWith(Status.UNAVAILABLE);
+        ClientConnectionManager connection = new ClientConnectionManager(
+            Client.builder().retryMaxAttempts(0), grpcServer.getChannel());
+        try (Lease noRetries = new LeaseImpl(connection)) {
+            var renewal = noRetries.keepAliveOnce(FIRST_LEASE_ID);
+            assertThatThrownBy(() -> renewal.get(TTL_SECONDS, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(io.grpc.StatusRuntimeException.class);
+            assertThat(leaseService.streamsOpened()).isEqualTo(1);
+            assertThat(leaseService.requestsReceived()).isEqualTo(1);
+        } finally {
+            connection.close();
+        }
+    }
+
+    @Test
     public void keepAliveOnceDoesNotRetryAnInvalidRequest() {
         leaseService.failFirstStreamWith(Status.INVALID_ARGUMENT);
 
