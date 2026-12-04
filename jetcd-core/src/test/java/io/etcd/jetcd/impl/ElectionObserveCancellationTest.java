@@ -18,6 +18,7 @@ package io.etcd.jetcd.impl;
 
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
@@ -31,10 +32,12 @@ import io.etcd.jetcd.api.LeaderRequest;
 import io.etcd.jetcd.election.LeaderResponse;
 import io.etcd.jetcd.support.CloseableClient;
 import io.etcd.jetcd.test.GrpcServerExtension;
+import io.grpc.Status;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ElectionObserveCancellationTest {
     @RegisterExtension
@@ -77,6 +80,31 @@ class ElectionObserveCancellationTest {
             }
             secondCancelled.get(5, TimeUnit.SECONDS);
             second.completed.get(5, TimeUnit.SECONDS);
+        } finally {
+            connection.close();
+        }
+    }
+
+    @Test
+    void serverFailureStillReachesListenerBeforeHandleIsClosed() {
+        grpcServer.getServiceRegistry().addService(new ElectionGrpc.ElectionImplBase() {
+            @Override
+            public void observe(LeaderRequest request, StreamObserver<io.etcd.jetcd.api.LeaderResponse> response) {
+                response.onError(Status.PERMISSION_DENIED.withDescription("observation denied").asRuntimeException());
+            }
+        });
+        ClientConnectionManager connection = new ClientConnectionManager(Client.builder(), grpcServer.getChannel());
+        try {
+            Election election = new ElectionImpl(connection);
+            Observation listener = new Observation();
+            try (CloseableClient handle = election.observeWithCancel(ByteSequence.from("denied", StandardCharsets.UTF_8),
+                listener)) {
+                assertThatThrownBy(() -> listener.completed.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(io.etcd.jetcd.common.exception.EtcdException.class)
+                    .hasStackTraceContaining("observation denied");
+                assertThat(listener.message).isNotDone();
+            }
         } finally {
             connection.close();
         }
