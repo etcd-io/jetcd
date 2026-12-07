@@ -17,6 +17,7 @@
 package io.etcd.jetcd;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import io.etcd.jetcd.kv.CompactResponse;
 import io.etcd.jetcd.kv.DeleteResponse;
@@ -54,15 +55,32 @@ public interface KV extends CloseableClient {
     CompletableFuture<PutResponse> put(ByteSequence key, ByteSequence value, PutOption option);
 
     /**
-     * retrieve value for the given key.
+     * Retrieves the value for the given key.
      *
      * @param  key key in ByteSequence
      * @return     GetResponse
+     * @see        #get(ByteSequence, GetOption) for caller-side timeouts
      */
     CompletableFuture<GetResponse> get(ByteSequence key);
 
     /**
-     * retrieve keys with GetOption.
+     * Retrieves keys using the given options.
+     *
+     * <p>
+     * To bound a blocking wait for the response, use
+     * {@link CompletableFuture#get(long, TimeUnit)} on the returned future.
+     *
+     * <pre>
+     * {@code
+     * GetResponse response = kv.get(key, GetOption.DEFAULT).get(5, TimeUnit.SECONDS);
+     * }
+     * </pre>
+     *
+     * <p>
+     * For asynchronous handling, use
+     * {@link CompletableFuture#orTimeout(long, TimeUnit)} to complete the future
+     * exceptionally on timeout. These timeouts apply on the caller side. An
+     * in-flight RPC can continue after the timeout.
      *
      * @param  key    key in ByteSequence
      * @param  option GetOption
