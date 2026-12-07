@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
@@ -227,6 +228,22 @@ public class WatchUnitTest {
 
             await().atMost(15, TimeUnit.SECONDS).untilAsserted(() -> assertThat(ref.get()).isTrue());
         }
+    }
+
+    @Test
+    public void cleanStreamCompletionClosesWatcherAndNotifiesOnce() {
+        AtomicInteger completions = new AtomicInteger();
+        var failure = new AtomicReference<Throwable>();
+        Watch.Listener listener = Watch.listener(TestUtil::noOpWatchResponseConsumer, failure::set,
+            completions::incrementAndGet);
+
+        try (Watch.Watcher watcher = watchClient.watch(KEY, listener)) {
+            responseObserverRef.get().onCompleted();
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(completions).hasValue(1));
+            assertThat(watcher.isClosed()).isTrue();
+        }
+        assertThat(completions).hasValue(1);
+        assertThat(failure).hasValue(null);
     }
 
     @Test

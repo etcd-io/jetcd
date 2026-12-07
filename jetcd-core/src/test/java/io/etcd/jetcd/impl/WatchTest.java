@@ -40,7 +40,11 @@ import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.Watch.Watcher;
 import io.etcd.jetcd.common.exception.CompactedException;
+import io.etcd.jetcd.common.exception.ErrorCode;
+import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.kv.PutResponse;
+import io.etcd.jetcd.op.Op;
+import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 import io.etcd.jetcd.watch.WatchEvent;
@@ -91,6 +95,47 @@ public class WatchTest {
             assertThat(ref.get().getEvents().size()).isEqualTo(1);
             assertThat(ref.get().getEvents().get(0).getEventType()).isEqualTo(EventType.PUT);
             assertThat(ref.get().getEvents().get(0).getKeyValue().getKey()).isEqualTo(key);
+        }
+    }
+
+    @Test
+    public void testInboundLimitAppliesToTheEntireWatchResponse() throws Exception {
+        ByteSequence prefix = randomByteSequence().concat(bytesOf("/"));
+        ByteSequence value = ByteSequence.from(new byte[700]);
+        var error = new AtomicReference<Throwable>();
+        var response = new AtomicReference<WatchResponse>();
+        CountDownLatch ready = new CountDownLatch(2);
+        WatchOption options = WatchOption.builder().isPrefix(true).withCreateNotify(true).build();
+        Consumer<WatchResponse> limitedListener = update -> {
+            if (update.isCreatedNotify()) {
+                ready.countDown();
+            }
+        };
+        Consumer<WatchResponse> fullListener = update -> {
+            if (update.isCreatedNotify()) {
+                ready.countDown();
+            } else {
+                response.set(update);
+            }
+        };
+
+        try (Client limited = TestUtil.client(cluster).maxInboundMessageSize(1024).build();
+            Client full = TestUtil.client(cluster).maxInboundMessageSize(4096).build();
+            Watcher lowLimit = limited.getWatchClient().watch(prefix, options, limitedListener, error::set);
+            Watcher highLimit = full.getWatchClient().watch(prefix, options, fullListener)) {
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            full.getKVClient().txn().Then(
+                Op.put(prefix.concat(bytesOf("first")), value, PutOption.DEFAULT),
+                Op.put(prefix.concat(bytesOf("second")), value, PutOption.DEFAULT))
+                .commit().get(5, TimeUnit.SECONDS);
+
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
+                assertThat(error.get()).isInstanceOfSatisfying(EtcdException.class,
+                    failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.RESOURCE_EXHAUSTED));
+                assertThat(lowLimit.isClosed()).isTrue();
+                assertThat(response.get()).isNotNull().satisfies(update -> assertThat(update.getEvents()).hasSize(2));
+                assertThat(highLimit.isClosed()).isFalse();
+            });
         }
     }
 
