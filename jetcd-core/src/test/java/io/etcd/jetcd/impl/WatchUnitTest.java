@@ -43,7 +43,6 @@ import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.api.Event;
 import io.etcd.jetcd.api.Event.EventType;
-import io.etcd.jetcd.api.ResponseHeader;
 import io.etcd.jetcd.api.WatchGrpc.WatchImplBase;
 import io.etcd.jetcd.api.WatchRequest;
 import io.etcd.jetcd.api.WatchResponse;
@@ -171,7 +170,7 @@ public class WatchUnitTest {
                     request -> request.hasCreateRequest() && request.getCreateRequest().getStartRevision() == 10));
                 var responseObserver = responseObserverRef.get();
                 responseObserver.onNext(createWatchResponse(attempt).toBuilder()
-                    .setHeader(ResponseHeader.newBuilder().setRevision(20 + attempt)).build());
+                    .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(20 + attempt)).build());
                 if (attempt < 3) {
                     Status failure = attempt == 1 ? Status.UNAVAILABLE.withDescription("connection lost") : Status.UNAVAILABLE;
                     responseObserver.onError(failure.asRuntimeException());
