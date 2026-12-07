@@ -33,6 +33,7 @@ jobs:
       # required, the release simply points at the pushed tag.
       - name: 'Create GitHub Release'
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
