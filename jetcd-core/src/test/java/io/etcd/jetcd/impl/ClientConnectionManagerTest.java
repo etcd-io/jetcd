@@ -42,6 +42,7 @@ import io.grpc.ClientInterceptor;
 import io.grpc.ForwardingClientCall;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
+import io.vertx.core.Vertx;
 
 import static io.etcd.jetcd.impl.TestUtil.bytesOf;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -62,6 +63,29 @@ public class ClientConnectionManagerTest {
     public void testEndpoints() throws InterruptedException, ExecutionException, TimeoutException {
         try (Client client = Client.builder().endpoints(cluster.clientEndpoints()).build()) {
             client.getKVClient().put(bytesOf("sample_key"), bytesOf("sample_key")).get(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void closingOneClientKeepsSharedVertxAvailable() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        try {
+            ClientBuilder builder = TestUtil.client(cluster).vertx(vertx);
+            try (Client otherClient = builder.build()) {
+                ByteSequence key = TestUtil.randomByteSequence();
+                ByteSequence value = bytesOf("shared-vertx");
+                try (Client client = builder.build()) {
+                    client.getKVClient().put(key, value).get(5, TimeUnit.SECONDS);
+                }
+
+                CompletableFuture<Void> task = new CompletableFuture<>();
+                vertx.runOnContext(ignored -> task.complete(null));
+                task.get(5, TimeUnit.SECONDS);
+                assertThat(otherClient.getKVClient().get(key).get(5, TimeUnit.SECONDS).getKvs())
+                    .singleElement().satisfies(kv -> assertThat(kv.getValue()).isEqualTo(value));
+            }
+        } finally {
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
     }
 
