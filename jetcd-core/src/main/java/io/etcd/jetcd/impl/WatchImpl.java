@@ -355,16 +355,22 @@ final class WatchImpl extends Impl implements Watch {
         }
 
         private void reschedule() {
-            Futures.addCallback(executor.schedule(this::resume, 500, TimeUnit.MILLISECONDS), new FutureCallback<Object>() {
-                @Override
-                public void onFailure(Throwable t) {
-                    LOG.warn("scheduled resume failed", t);
+            synchronized (WatchImpl.this.lock) {
+                // An error listener can close the watcher or the entire watch client.
+                if (isClosed()) {
+                    return;
                 }
+                Futures.addCallback(executor.schedule(this::resume, 500, TimeUnit.MILLISECONDS), new FutureCallback<Object>() {
+                    @Override
+                    public void onFailure(Throwable t) {
+                        LOG.warn("scheduled resume failed", t);
+                    }
 
-                @Override
-                public void onSuccess(Object result) {
-                }
-            }, executor);
+                    @Override
+                    public void onSuccess(Object result) {
+                    }
+                }, executor);
+            }
         }
     }
 }
