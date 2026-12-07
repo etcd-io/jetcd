@@ -40,27 +40,37 @@ public class AuthTokenRefreshTest {
     public void testTokenIsRefreshedWhenRevisionsIsOld() throws Exception {
         setUpEnvironment();
 
-        Client authClient = createAuthClient();
-        KV kvClient = authClient.getKVClient();
+        try (Client authClient = createAuthClient()) {
+            KV kvClient = authClient.getKVClient();
 
-        ByteSequence value = TestUtil.randomByteSequence();
-        kvClient.put(key, value).get(1, TimeUnit.SECONDS);
+            ByteSequence value = TestUtil.randomByteSequence();
+            kvClient.put(key, value).get(1, TimeUnit.SECONDS);
 
-        //read the created key to generate a new jwt token
-        GetResponse getResponse = kvClient.get(key).get(1, TimeUnit.SECONDS);
-        Assertions.assertEquals(1, getResponse.getKvs().size());
-        Assertions.assertEquals(key, getResponse.getKvs().get(0).getKey());
-        Assertions.assertEquals(value, getResponse.getKvs().get(0).getValue());
+            //read the created key to generate a new jwt token
+            GetResponse getResponse = kvClient.get(key).get(1, TimeUnit.SECONDS);
+            Assertions.assertEquals(1, getResponse.getKvs().size());
+            Assertions.assertEquals(key, getResponse.getKvs().get(0).getKey());
+            Assertions.assertEquals(value, getResponse.getKvs().get(0).getValue());
 
-        //update auth database revision by adding a new role thus invalidating existing token of the kv client
-        authClient.getAuthClient().roleAdd(TestUtil.bytesOf("newRole")).get(1, TimeUnit.SECONDS);
+            //update auth database revision by adding a new role thus invalidating existing token of the kv client
+            authClient.getAuthClient().roleAdd(TestUtil.bytesOf("newRole")).get(1, TimeUnit.SECONDS);
 
-        //kv client should automatically refresh the old token and read the key
-        getResponse = kvClient.get(key).get(1, TimeUnit.SECONDS);
+            //kv client should automatically refresh the old token and read the key
+            getResponse = kvClient.get(key).get(1, TimeUnit.SECONDS);
 
-        Assertions.assertEquals(1, getResponse.getKvs().size());
-        Assertions.assertEquals(key, getResponse.getKvs().get(0).getKey());
-        Assertions.assertEquals(value, getResponse.getKvs().get(0).getValue());
+            Assertions.assertEquals(1, getResponse.getKvs().size());
+            Assertions.assertEquals(key, getResponse.getKvs().get(0).getKey());
+            Assertions.assertEquals(value, getResponse.getKvs().get(0).getValue());
+
+            // Invalidate the refreshed token again before a write with the default retry options.
+            authClient.getAuthClient().roleAdd(TestUtil.bytesOf("writeRole")).get(1, TimeUnit.SECONDS);
+            ByteSequence updatedValue = TestUtil.randomByteSequence();
+            kvClient.put(key, updatedValue).get(1, TimeUnit.SECONDS);
+
+            getResponse = kvClient.get(key).get(1, TimeUnit.SECONDS);
+            Assertions.assertEquals(1, getResponse.getKvs().size());
+            Assertions.assertEquals(updatedValue, getResponse.getKvs().get(0).getValue());
+        }
     }
 
     private void setUpEnvironment() throws Exception {
