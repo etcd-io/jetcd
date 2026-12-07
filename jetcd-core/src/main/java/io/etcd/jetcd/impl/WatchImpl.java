@@ -264,7 +264,10 @@ final class WatchImpl extends Impl implements Watch {
                     return;
                 }
 
-                revision = Math.max(revision, response.getHeader().getRevision());
+                // A watch created with an explicit revision can still have historical events to deliver.
+                if (revision == 0) {
+                    revision = response.getHeader().getRevision() + 1;
+                }
                 id = response.getWatchId();
                 if (option.isCreatedNotify()) {
                     listener.onNext(new io.etcd.jetcd.watch.WatchResponse(response));
@@ -339,7 +342,8 @@ final class WatchImpl extends Impl implements Watch {
                 started.set(false);
             }
             if (shouldReschedule) {
-                if (etcdException.getMessage().contains("etcdserver: permission denied")) {
+                String message = etcdException.getMessage();
+                if (message != null && message.contains("etcdserver: permission denied")) {
                     // potentially access token expired
                     connectionManager().authCredential().refresh();
                 }

@@ -43,6 +43,7 @@ import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.api.Event;
 import io.etcd.jetcd.api.Event.EventType;
+import io.etcd.jetcd.api.ResponseHeader;
 import io.etcd.jetcd.api.WatchGrpc.WatchImplBase;
 import io.etcd.jetcd.api.WatchRequest;
 import io.etcd.jetcd.api.WatchResponse;
@@ -157,6 +158,33 @@ public class WatchUnitTest {
             Watch.listener(TestUtil::noOpWatchResponseConsumer))) {
             // expects a WatchCreateRequest is created.
             verify(this.requestStreamObserverMock, timeout(100).times(1)).onNext(argThat(hasCreateKey(KEY)));
+        }
+    }
+
+    @Test
+    public void repeatedReconnectsPreserveTheNextUndeliveredRevision() {
+        var received = new AtomicReference<io.etcd.jetcd.watch.WatchResponse>();
+        try (Watch.Watcher watcher = watchClient.watch(KEY, WatchOption.builder().withRevision(10).build(),
+            Watch.listener(received::set))) {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                verify(requestStreamObserverMock, timeout(5000).times(attempt)).onNext(argThat(
+                    request -> request.hasCreateRequest() && request.getCreateRequest().getStartRevision() == 10));
+                var responseObserver = responseObserverRef.get();
+                responseObserver.onNext(createWatchResponse(attempt).toBuilder()
+                    .setHeader(ResponseHeader.newBuilder().setRevision(20 + attempt)).build());
+                if (attempt < 3) {
+                    Status failure = attempt == 1 ? Status.UNAVAILABLE.withDescription("connection lost") : Status.UNAVAILABLE;
+                    responseObserver.onError(failure.asRuntimeException());
+                }
+            }
+
+            responseObserverRef.get().onNext(WatchResponse.newBuilder().setWatchId(3)
+                .addEvents(Event.newBuilder()
+                    .setKv(io.etcd.jetcd.api.KeyValue.newBuilder().setModRevision(10)))
+                .build());
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(
+                () -> assertThat(received.get()).isNotNull().satisfies(response -> assertThat(response.getEvents())
+                    .singleElement().satisfies(event -> assertThat(event.getKeyValue().getModRevision()).isEqualTo(10))));
         }
     }
 
