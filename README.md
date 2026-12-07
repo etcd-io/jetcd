@@ -67,6 +67,44 @@ To build one ssl secured client, refer to [secured client config](docs/SslConfig
 
 For full etcd v3 API, pleases refer to the [official API documentation](https://etcd.io/docs/current/learning/api/).
 
+#### Batch writes
+
+Use a transaction to send several puts in one RPC. For an unconditional batch,
+add puts to `Then(...)` without comparisons. Each batch is atomic. Earlier
+batches stay committed if a later batch fails.
+
+The example writes a map named `entries` with `ByteSequence` keys and values.
+It waits for each batch before submitting the next one, keeping one write RPC
+in flight.
+
+```java
+import io.etcd.jetcd.Txn;
+import io.etcd.jetcd.op.Op;
+import io.etcd.jetcd.options.PutOption;
+
+int maxOpsPerBatch = 64;
+var writes = entries.entrySet().iterator();
+
+while (writes.hasNext()) {
+    Txn txn = kvClient.txn();
+    for (int i = 0; i < maxOpsPerBatch && writes.hasNext(); i++) {
+        var entry = writes.next();
+        txn.Then(Op.put(entry.getKey(), entry.getValue(), PutOption.DEFAULT));
+    }
+    txn.commit().get();
+}
+```
+
+Choose the batch size for both the operation count and the encoded request
+size, including keys, values and transaction overhead. etcd enforces both
+limits through `--max-txn-ops` and `--max-request-bytes`.
+[etcd configuration options](https://etcd.io/docs/v3.6/op-guide/configuration/).
+
+For higher throughput, measure with your workload and cap the number of
+concurrent batches. Keep writes to the same key ordered if the application
+depends on write order. If a request times out, check the stored state before
+replaying the batch, since etcd may have committed it before the response was lost.
+
 ### Examples
 
 The [jetcd-ctl](https://github.com/etcd-io/jetcd/tree/master/jetcd-ctl) is a standalone projects that show usage of jetcd.
