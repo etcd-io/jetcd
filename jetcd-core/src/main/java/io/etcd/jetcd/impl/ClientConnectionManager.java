@@ -43,6 +43,7 @@ final class ClientConnectionManager {
     private final ClientBuilder builder;
     private final ExecutorService executorService;
     private final AuthCredential credential;
+    private final boolean ownsVertx;
     private volatile Vertx vertx;
     private volatile ManagedChannel managedChannel;
 
@@ -63,9 +64,8 @@ final class ClientConnectionManager {
             this.executorService = builder.executorService();
         }
 
-        if (builder.vertx() != null) {
-            this.vertx = builder.vertx();
-        }
+        this.vertx = builder.vertx();
+        this.ownsVertx = this.vertx == null;
     }
 
     ManagedChannel getChannel() {
@@ -124,7 +124,7 @@ final class ClientConnectionManager {
             if (managedChannel != null) {
                 managedChannel.shutdownNow();
             }
-            if (vertx != null) {
+            if (ownsVertx && vertx != null) {
                 vertx.close();
             }
         }

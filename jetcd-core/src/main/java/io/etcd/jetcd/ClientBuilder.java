@@ -740,10 +740,11 @@ public final class ClientBuilder implements Cloneable {
     }
 
     /**
-     * configure Vertx instance.
+     * Uses an application-owned Vert.x instance for the client transport.
+     * Close the jetcd clients that share the instance before closing it in the application.
      *
      * @param  vertx                    Vertx instance to use.
-     * @return                          this builder to train
+     * @return                          this builder
      * @throws IllegalArgumentException if vertx is null
      */
     public ClientBuilder vertx(Vertx vertx) {
