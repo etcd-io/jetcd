@@ -38,11 +38,13 @@ import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.Lock;
+import io.etcd.jetcd.common.exception.LockAlreadyHeldException;
 import io.etcd.jetcd.lease.LeaseGrantResponse;
 import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @Timeout(value = 2, unit = TimeUnit.MINUTES)
@@ -212,6 +214,64 @@ public class LockTest {
             .isTrue();
 
         locksToRelease.add(ByteSequence.from(namespace2.concat(response3.getKey()).getBytes()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    public void testTryLock(boolean useNamespace) throws Exception {
+        initializeLockCLient(useNamespace);
+
+        long lease1 = grantLease(20);
+        long lease2 = grantLease(20);
+
+        LockResponse first = lockClient.tryLock(SAMPLE_NAME, lease1).get(5, TimeUnit.SECONDS);
+        locksToRelease.add(first.getKey());
+
+        assertThat(first.getKey().startsWith(SAMPLE_NAME)).isTrue();
+
+        assertThatThrownBy(() -> lockClient.tryLock(SAMPLE_NAME, lease2).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(LockAlreadyHeldException.class);
+
+        // the same lease can try again and still owns the lock
+        assertThat(lockClient.tryLock(SAMPLE_NAME, lease1).get(5, TimeUnit.SECONDS).getKey())
+            .isEqualTo(first.getKey());
+
+        lockClient.unlock(first.getKey()).get(5, TimeUnit.SECONDS);
+
+        LockResponse second = lockClient.tryLock(SAMPLE_NAME, lease2).get(5, TimeUnit.SECONDS);
+        locksToRelease.add(second.getKey());
+
+        assertThat(second.getKey()).isNotEqualTo(first.getKey());
+    }
+
+    @Test
+    public void testTryLockInteroperatesWithBlockingLock() throws Exception {
+        initializeLockCLient(false);
+
+        long lease1 = grantLease(20);
+        long lease2 = grantLease(20);
+
+        LockResponse blocking = lockClient.lock(SAMPLE_NAME, lease1).get(5, TimeUnit.SECONDS);
+        locksToRelease.add(blocking.getKey());
+
+        assertThatThrownBy(() -> lockClient.tryLock(SAMPLE_NAME, lease2).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(LockAlreadyHeldException.class);
+
+        lockClient.unlock(blocking.getKey()).get(5, TimeUnit.SECONDS);
+
+        LockResponse tryLocked = lockClient.tryLock(SAMPLE_NAME, lease2).get(5, TimeUnit.SECONDS);
+        locksToRelease.add(tryLocked.getKey());
+
+        // a blocking lock cannot take the lock acquired with tryLock until it is released
+        CompletableFuture<LockResponse> waiting = lockClient.lock(SAMPLE_NAME, grantLease(20));
+        assertThat(waiting).isNotDone();
+
+        lockClient.unlock(tryLocked.getKey()).get(5, TimeUnit.SECONDS);
+
+        LockResponse unblocked = waiting.get(10, TimeUnit.SECONDS);
+        locksToRelease.add(unblocked.getKey());
+
+        assertThat(unblocked.getKey()).isNotEqualTo(tryLocked.getKey());
     }
 
     private static long grantLease(long ttl) throws Exception {

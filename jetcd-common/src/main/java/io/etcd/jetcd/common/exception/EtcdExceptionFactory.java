@@ -56,6 +56,10 @@ public final class EtcdExceptionFactory {
         return new ClosedKeepAliveListenerException();
     }
 
+    public static LockAlreadyHeldException newLockAlreadyHeldException() {
+        return new LockAlreadyHeldException("lock is already held by another lease");
+    }
+
     public static ClosedSnapshotException newClosedSnapshotException() {
         return new ClosedSnapshotException();
     }
