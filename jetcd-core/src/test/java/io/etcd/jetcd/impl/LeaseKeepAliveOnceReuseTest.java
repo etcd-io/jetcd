@@ -1,0 +1,287 @@
+/*
+ * Copyright 2016-2021 The jetcd authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.etcd.jetcd.impl;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import io.etcd.jetcd.Client;
+import io.etcd.jetcd.Lease;
+import io.etcd.jetcd.api.LeaseGrpc.LeaseImplBase;
+import io.etcd.jetcd.api.LeaseKeepAliveRequest;
+import io.etcd.jetcd.api.LeaseKeepAliveResponse;
+import io.etcd.jetcd.api.LeaseRevokeRequest;
+import io.etcd.jetcd.api.LeaseRevokeResponse;
+import io.etcd.jetcd.common.exception.ClosedClientException;
+import io.etcd.jetcd.common.exception.EtcdException;
+import io.etcd.jetcd.test.GrpcServerExtension;
+import io.grpc.stub.StreamObserver;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+/**
+ * {@link Lease#keepAliveOnce(long)} renews leases over a stream that is reused across calls instead of opening a
+ * stream per renewal.
+ */
+@Timeout(value = 1, unit = TimeUnit.MINUTES)
+public class LeaseKeepAliveOnceReuseTest {
+    private static final long TTL_SECONDS = 30;
+    private static final long FIRST_LEASE_ID = 1;
+    private static final long SECOND_LEASE_ID = 2;
+
+    @RegisterExtension
+    public final GrpcServerExtension grpcServer = new GrpcServerExtension().directExecutor();
+
+    private TestLease leaseService;
+    private Lease leaseClient;
+
+    @BeforeEach
+    public void setUp() {
+        leaseService = new TestLease();
+        grpcServer.getServiceRegistry().addService(leaseService);
+        leaseClient = new LeaseImpl(new ClientConnectionManager(Client.builder(), grpcServer.getChannel()));
+    }
+
+    @AfterEach
+    public void tearDown() {
+        leaseClient.close();
+    }
+
+    @Test
+    public void sequentialRenewalsReuseASingleStream() throws Exception {
+        assertThat(leaseClient.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS).getID())
+            .isEqualTo(FIRST_LEASE_ID);
+        assertThat(leaseClient.keepAliveOnce(SECOND_LEASE_ID).get(5, TimeUnit.SECONDS).getID())
+            .isEqualTo(SECOND_LEASE_ID);
+        assertThat(leaseClient.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS).getTTL())
+            .isEqualTo(TTL_SECONDS);
+
+        assertThat(leaseService.streamsOpened()).isEqualTo(1);
+        assertThat(leaseService.requests()).containsExactly(FIRST_LEASE_ID, SECOND_LEASE_ID, FIRST_LEASE_ID);
+    }
+
+    @Test
+    public void concurrentRenewalsAreMatchedToTheirLease() throws Exception {
+        final List<CompletableFuture<io.etcd.jetcd.lease.LeaseKeepAliveResponse>> renewals = new ArrayList<>();
+
+        for (int i = 0; i < 64; i++) {
+            renewals.add(leaseClient.keepAliveOnce(i % 8));
+        }
+
+        for (int i = 0; i < renewals.size(); i++) {
+            assertThat(renewals.get(i).get(5, TimeUnit.SECONDS).getID()).isEqualTo(i % 8);
+        }
+
+        assertThat(leaseService.streamsOpened()).isEqualTo(1);
+    }
+
+    @Test
+    public void missingLeaseOnlyFailsItsOwnRenewal() throws Exception {
+        leaseService.missingLeaseId(SECOND_LEASE_ID);
+
+        final CompletableFuture<io.etcd.jetcd.lease.LeaseKeepAliveResponse> first = leaseClient
+            .keepAliveOnce(FIRST_LEASE_ID);
+        final CompletableFuture<io.etcd.jetcd.lease.LeaseKeepAliveResponse> second = leaseClient
+            .keepAliveOnce(SECOND_LEASE_ID);
+
+        assertThat(first.get(5, TimeUnit.SECONDS).getID()).isEqualTo(FIRST_LEASE_ID);
+        assertThatThrownBy(() -> second.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(EtcdException.class);
+    }
+
+    @Test
+    public void serverEndingTheStreamFailsTheRenewalAndTheNextCallReopensIt() {
+        leaseService.endFirstStreamWithoutResponse();
+
+        assertThatThrownBy(() -> leaseClient.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(EtcdException.class);
+
+        assertThat(leaseClient.keepAliveOnce(SECOND_LEASE_ID).join().getID()).isEqualTo(SECOND_LEASE_ID);
+        assertThat(leaseService.streamsOpened()).isEqualTo(2);
+    }
+
+    @Test
+    public void responseSentBeforeTheStreamEndsIsDelivered() {
+        leaseService.endFirstStreamAfterResponse();
+
+        assertThat(leaseClient.keepAliveOnce(FIRST_LEASE_ID).join().getID()).isEqualTo(FIRST_LEASE_ID);
+
+        await().atMost(5, TimeUnit.SECONDS).until(leaseService::firstStreamEnded);
+    }
+
+    @Test
+    public void closeFailsPendingRenewalsWithoutRevokingLeases() {
+        leaseService.hold();
+
+        final CompletableFuture<io.etcd.jetcd.lease.LeaseKeepAliveResponse> renewal = leaseClient
+            .keepAliveOnce(FIRST_LEASE_ID);
+
+        await().atMost(5, TimeUnit.SECONDS).until(() -> leaseService.requests().contains(FIRST_LEASE_ID));
+
+        leaseClient.close();
+
+        assertThatThrownBy(() -> renewal.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(ClosedClientException.class);
+        await().atMost(5, TimeUnit.SECONDS).until(leaseService::firstStreamEnded);
+        assertThat(leaseService.revokes()).isZero();
+        assertThatThrownBy(() -> leaseClient.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(ClosedClientException.class);
+    }
+
+    private enum FirstStreamBehavior {
+        RESPOND,
+        RESPOND_THEN_END,
+        END_WITHOUT_RESPONSE,
+        HOLD
+    }
+
+    /**
+     * A lease service that echoes every renewal with {@link #TTL_SECONDS}, and can misbehave on the first stream it
+     * is opened with.
+     */
+    private static final class TestLease extends LeaseImplBase {
+        private final AtomicInteger streamsOpened = new AtomicInteger();
+        private final AtomicInteger revokes = new AtomicInteger();
+        private final List<Long> requests = new CopyOnWriteArrayList<>();
+        private final CountDownLatch firstStreamCompleted = new CountDownLatch(1);
+
+        private volatile FirstStreamBehavior firstStreamBehavior = FirstStreamBehavior.RESPOND;
+        private volatile long missingLeaseId = -1;
+
+        void endFirstStreamWithoutResponse() {
+            firstStreamBehavior = FirstStreamBehavior.END_WITHOUT_RESPONSE;
+        }
+
+        void endFirstStreamAfterResponse() {
+            firstStreamBehavior = FirstStreamBehavior.RESPOND_THEN_END;
+        }
+
+        void hold() {
+            firstStreamBehavior = FirstStreamBehavior.HOLD;
+        }
+
+        void missingLeaseId(long leaseId) {
+            missingLeaseId = leaseId;
+        }
+
+        int streamsOpened() {
+            return streamsOpened.get();
+        }
+
+        int revokes() {
+            return revokes.get();
+        }
+
+        List<Long> requests() {
+            return requests;
+        }
+
+        boolean firstStreamEnded() {
+            return firstStreamCompleted.getCount() == 0;
+        }
+
+        @Override
+        public StreamObserver<LeaseKeepAliveRequest> leaseKeepAlive(
+            StreamObserver<LeaseKeepAliveResponse> responses) {
+
+            final FirstStreamBehavior behavior = streamsOpened.incrementAndGet() == 1
+                ? firstStreamBehavior
+                : FirstStreamBehavior.RESPOND;
+
+            return new StreamObserver<LeaseKeepAliveRequest>() {
+                private boolean ended;
+
+                @Override
+                public void onNext(LeaseKeepAliveRequest request) {
+                    requests.add(request.getID());
+
+                    synchronized (this) {
+                        if (ended) {
+                            return;
+                        }
+
+                        switch (behavior) {
+                            case HOLD:
+                                return;
+                            case END_WITHOUT_RESPONSE:
+                                end();
+                                return;
+                            case RESPOND_THEN_END:
+                                respond(request);
+                                end();
+                                return;
+                            case RESPOND:
+                            default:
+                                respond(request);
+                        }
+                    }
+                }
+
+                @Override
+                public void onError(Throwable throwable) {
+                    synchronized (this) {
+                        ended = true;
+                    }
+                }
+
+                @Override
+                public void onCompleted() {
+                    synchronized (this) {
+                        end();
+                    }
+                }
+
+                private void respond(LeaseKeepAliveRequest request) {
+                    long ttl = request.getID() == missingLeaseId ? 0 : TTL_SECONDS;
+
+                    responses
+                        .onNext(
+                            LeaseKeepAliveResponse.newBuilder()
+                                .setID(request.getID())
+                                .setTTL(ttl)
+                                .build());
+                }
+
+                private void end() {
+                    if (!ended) {
+                        ended = true;
+                        responses.onCompleted();
+                        firstStreamCompleted.countDown();
+                    }
+                }
+            };
+        }
+
+        @Override
+        public void leaseRevoke(LeaseRevokeRequest request, StreamObserver<LeaseRevokeResponse> responseObserver) {
+            revokes.incrementAndGet();
+            responseObserver.onNext(LeaseRevokeResponse.getDefaultInstance());
+            responseObserver.onCompleted();
+        }
+    }
+}

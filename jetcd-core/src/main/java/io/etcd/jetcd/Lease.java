@@ -62,6 +62,16 @@ public interface Lease extends CloseableClient {
     /**
      * keep alive one lease only once.
      *
+     * <p>
+     * Renewals are sent over a {@code LeaseKeepAlive} stream that is reused across calls, so renewing many
+     * leases does not open a stream per call. The stream never renews a lease by itself: a lease is renewed
+     * only when this method is called. The stream is opened by the first renewal and closed when the lease
+     * client is closed; closing it does not revoke the leases.
+     *
+     * <p>
+     * If the server ends the stream while a renewal is in flight, that renewal fails with
+     * {@code UNAVAILABLE} and the next call opens a new stream.
+     *
      * @param  leaseId id of lease to keep alive once
      * @return         The keep alive response
      */
