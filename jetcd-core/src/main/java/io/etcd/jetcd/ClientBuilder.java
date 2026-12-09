@@ -721,7 +721,9 @@ public final class ClientBuilder implements Cloneable {
     }
 
     /**
-     * Use Vertx for gRPC channel creation instead of default grpc-netty.
+     * Uses Vert.x for gRPC channel creation. The default transport is gRPC Netty.
+     * Each Vert.x channel uses a single event loop. Use an async completion stage
+     * with a worker executor for blocking or long-running future callbacks.
      *
      * @return this builder
      */
@@ -740,11 +742,12 @@ public final class ClientBuilder implements Cloneable {
     }
 
     /**
-     * configure Vertx instance.
+     * Uses the supplied Vert.x instance for gRPC channel creation.
      *
      * @param  vertx                    Vertx instance to use.
-     * @return                          this builder to train
+     * @return                          this builder
      * @throws IllegalArgumentException if vertx is null
+     * @see                             #useVertx()
      */
     public ClientBuilder vertx(Vertx vertx) {
         Preconditions.checkArgument(vertx != null, "vertx can't be null");
