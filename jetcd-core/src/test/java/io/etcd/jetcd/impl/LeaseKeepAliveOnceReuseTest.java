@@ -40,6 +40,8 @@ import io.etcd.jetcd.api.LeaseRevokeResponse;
 import io.etcd.jetcd.common.exception.ClosedClientException;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.test.GrpcServerExtension;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -136,6 +138,46 @@ public class LeaseKeepAliveOnceReuseTest {
     }
 
     @Test
+    public void retryableStreamFailureIsRetried() throws Exception {
+        leaseService.failFirstStreamWith(Status.UNAVAILABLE);
+
+        var response = leaseClient.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS);
+
+        assertThat(response.getID()).isEqualTo(FIRST_LEASE_ID);
+        assertThat(response.getTTL()).isEqualTo(TTL_SECONDS);
+        assertThat(leaseService.streamsOpened()).isEqualTo(2);
+        assertThat(leaseService.requests()).containsExactly(FIRST_LEASE_ID, FIRST_LEASE_ID);
+    }
+
+    @Test
+    public void nonRetryableStreamFailureIsNotRetried() {
+        leaseService.failFirstStreamWith(Status.INVALID_ARGUMENT);
+
+        assertThatThrownBy(() -> leaseClient.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(StatusRuntimeException.class);
+        assertThat(leaseService.streamsOpened()).isEqualTo(1);
+        assertThat(leaseService.requests()).containsExactly(FIRST_LEASE_ID);
+    }
+
+    @Test
+    public void retryableStreamFailureIsNotRetriedWhenRetriesAreDisabled() {
+        leaseService.failFirstStreamWith(Status.UNAVAILABLE);
+
+        ClientConnectionManager connection = new ClientConnectionManager(
+            Client.builder().retryMaxAttempts(0),
+            grpcServer.getChannel());
+
+        try (Lease noRetries = new LeaseImpl(connection)) {
+            assertThatThrownBy(() -> noRetries.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(StatusRuntimeException.class);
+            assertThat(leaseService.streamsOpened()).isEqualTo(1);
+            assertThat(leaseService.requests()).containsExactly(FIRST_LEASE_ID);
+        } finally {
+            connection.close();
+        }
+    }
+
+    @Test
     public void closeFailsPendingRenewalsWithoutRevokingLeases() {
         leaseService.hold();
 
@@ -171,7 +213,12 @@ public class LeaseKeepAliveOnceReuseTest {
         private final CountDownLatch firstStreamCompleted = new CountDownLatch(1);
 
         private volatile FirstStreamBehavior firstStreamBehavior = FirstStreamBehavior.RESPOND;
+        private volatile Status firstStreamFailure;
         private volatile long missingLeaseId = -1;
+
+        void failFirstStreamWith(Status status) {
+            firstStreamFailure = status;
+        }
 
         void endFirstStreamWithoutResponse() {
             firstStreamBehavior = FirstStreamBehavior.END_WITHOUT_RESPONSE;
@@ -209,9 +256,9 @@ public class LeaseKeepAliveOnceReuseTest {
         public StreamObserver<LeaseKeepAliveRequest> leaseKeepAlive(
             StreamObserver<LeaseKeepAliveResponse> responses) {
 
-            final FirstStreamBehavior behavior = streamsOpened.incrementAndGet() == 1
-                ? firstStreamBehavior
-                : FirstStreamBehavior.RESPOND;
+            final boolean firstStream = streamsOpened.incrementAndGet() == 1;
+            final FirstStreamBehavior behavior = firstStream ? firstStreamBehavior : FirstStreamBehavior.RESPOND;
+            final Status failure = firstStream ? firstStreamFailure : null;
 
             return new StreamObserver<LeaseKeepAliveRequest>() {
                 private boolean ended;
@@ -222,6 +269,13 @@ public class LeaseKeepAliveOnceReuseTest {
 
                     synchronized (this) {
                         if (ended) {
+                            return;
+                        }
+
+                        if (failure != null) {
+                            ended = true;
+                            responses.onError(failure.asRuntimeException());
+                            firstStreamCompleted.countDown();
                             return;
                         }
 

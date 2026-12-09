@@ -42,9 +42,12 @@ import io.etcd.jetcd.lease.LeaseRevokeResponse;
 import io.etcd.jetcd.lease.LeaseTimeToLiveResponse;
 import io.etcd.jetcd.options.LeaseOption;
 import io.etcd.jetcd.support.CloseableClient;
+import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Util;
 import io.grpc.stub.StreamObserver;
 import io.vertx.core.streams.WriteStream;
+
+import dev.failsafe.Failsafe;
 
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newClosedLeaseClientException;
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newEtcdException;
@@ -151,7 +154,10 @@ final class LeaseImpl extends Impl implements Lease {
 
     @Override
     public CompletableFuture<LeaseKeepAliveResponse> keepAliveOnce(long leaseId) {
-        return keepAliveOnce.keepAlive(leaseId);
+        return Failsafe
+            .with(this.<LeaseKeepAliveResponse> retryPolicy(Errors::isRetryableForSafeRedoOp))
+            .with(connectionManager().getExecutorService())
+            .getStageAsync(() -> keepAliveOnce.keepAlive(leaseId));
     }
 
     @Override
@@ -383,7 +389,8 @@ final class LeaseImpl extends Impl implements Lease {
                     ignored -> end(
                         current,
                         newEtcdException(ErrorCode.UNAVAILABLE, "keep alive stream ended without a response")),
-                    throwable -> end(current, toEtcdException(throwable)));
+                    // keep the transport failure as-is so the retry policy can classify it
+                    throwable -> end(current, throwable));
             } catch (RuntimeException e) {
                 end(current, toEtcdException(e));
             }
@@ -396,7 +403,7 @@ final class LeaseImpl extends Impl implements Lease {
 
             stream
                 .write(LeaseKeepAliveRequest.newBuilder().setID(renewal.leaseId).build())
-                .onFailure(throwable -> end(current, toEtcdException(throwable)));
+                .onFailure(throwable -> end(current, throwable));
         }
 
         private void handleResponse(long current, io.etcd.jetcd.api.LeaseKeepAliveResponse response) {

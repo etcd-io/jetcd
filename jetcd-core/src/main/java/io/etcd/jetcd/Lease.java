@@ -69,8 +69,9 @@ public interface Lease extends CloseableClient {
      * client is closed; closing it does not revoke the leases.
      *
      * <p>
-     * If the server ends the stream while a renewal is in flight, that renewal fails with
-     * {@code UNAVAILABLE} and the next call opens a new stream.
+     * A retryable transport failure is retried according to the client retry policy. If the server ends
+     * the stream while a renewal is in flight, that renewal fails with {@code UNAVAILABLE} and the next
+     * call opens a new stream.
      *
      * @param  leaseId id of lease to keep alive once
      * @return         The keep alive response
