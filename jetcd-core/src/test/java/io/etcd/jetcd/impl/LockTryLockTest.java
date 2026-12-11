@@ -104,6 +104,17 @@ public class LockTryLockTest {
     }
 
     @Test
+    public void cleanupPreservesARecreatedLockKey() throws Exception {
+        lockClient.tryLock(NAME, FIRST_LEASE).get(5, TimeUnit.SECONDS);
+        kvService.recreateAfterNextTxn(lockKey(SECOND_LEASE));
+
+        assertThatThrownBy(() -> lockClient.tryLock(NAME, SECOND_LEASE).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(LockAlreadyHeldException.class);
+
+        assertThat(kvService.contains(lockKey(SECOND_LEASE))).isTrue();
+    }
+
+    @Test
     public void tryLockSucceedsWhenTheSameLeaseHoldsTheLock() throws Exception {
         LockResponse first = lockClient.tryLock(NAME, FIRST_LEASE).get(5, TimeUnit.SECONDS);
         LockResponse second = lockClient.tryLock(NAME, FIRST_LEASE).get(5, TimeUnit.SECONDS);
@@ -141,6 +152,11 @@ public class LockTryLockTest {
     private static final class InMemoryKV extends KVImplBase {
         private final Map<ByteString, StoredKey> keys = new HashMap<>();
         private long revision;
+        private ByteString keyToRecreate;
+
+        synchronized void recreateAfterNextTxn(ByteSequence key) {
+            keyToRecreate = ByteString.copyFrom(key.getBytes());
+        }
 
         @Override
         public synchronized void txn(TxnRequest request, StreamObserver<TxnResponse> responseObserver) {
@@ -170,22 +186,18 @@ public class LockTryLockTest {
                 }
             }
 
-            responseObserver.onNext(
-                TxnResponse.newBuilder()
-                    .setHeader(header())
-                    .setSucceeded(succeeded)
-                    .addAllResponses(responses)
-                    .build());
-            responseObserver.onCompleted();
-        }
-
-        @Override
-        public synchronized void deleteRange(
-            DeleteRangeRequest request,
-            StreamObserver<DeleteRangeResponse> responseObserver) {
-
-            revision++;
-            responseObserver.onNext(deleteRange(request));
+            TxnResponse response = TxnResponse.newBuilder()
+                .setHeader(header())
+                .setSucceeded(succeeded)
+                .addAllResponses(responses)
+                .build();
+            // Another caller removes and reacquires the key before the loser can clean up.
+            if (keyToRecreate != null) {
+                StoredKey previous = keys.get(keyToRecreate);
+                keys.put(keyToRecreate, new StoredKey(keyToRecreate, ++revision, previous.lease));
+                keyToRecreate = null;
+            }
+            responseObserver.onNext(response);
             responseObserver.onCompleted();
         }
 

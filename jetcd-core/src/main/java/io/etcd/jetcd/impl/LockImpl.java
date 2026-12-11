@@ -151,8 +151,12 @@ final class LockImpl extends Impl implements Lock {
                     namespace));
         }
 
+        // A delayed cleanup or a retry must not delete a newer lock under the same lease.
         return kv
-            .delete(key, DeleteOption.builder().withAutoRetry().build())
+            .txn(TxnOption.builder().withAutoRetry().build())
+            .If(new Cmp(key, Cmp.Op.EQUAL, CmpTarget.createRevision(revision)))
+            .Then(Op.delete(key, DeleteOption.DEFAULT))
+            .commit()
             .thenCompose(ignored -> CompletableFuture.failedFuture(newLockAlreadyHeldException()));
     }
 
