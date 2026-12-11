@@ -18,6 +18,7 @@ package io.etcd.jetcd;
 
 import java.util.concurrent.CompletableFuture;
 
+import io.etcd.jetcd.common.exception.LockAlreadyHeldException;
 import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.lock.UnlockResponse;
 import io.etcd.jetcd.support.CloseableClient;
@@ -41,6 +42,33 @@ public interface Lock extends CloseableClient {
      * @return         the lock response
      */
     CompletableFuture<LockResponse> lock(ByteSequence name, long leaseId);
+
+    /**
+     * Try to acquire a lock with the given name without waiting for it to become available.
+     *
+     * <p>
+     * This uses the same keys as {@link #lock}. A lock acquired here can be released with {@link #unlock}
+     * and excludes locks acquired with either method.
+     *
+     * <p>
+     * If the lock is free, or already held by {@code leaseId}, the returned future completes with the lock
+     * response. If another lease holds the lock, the future completes exceptionally with a
+     * {@link LockAlreadyHeldException}. Existing waiters retain their place in the queue.
+     *
+     * <p>
+     * The lease must be kept alive by the caller, for example with
+     * {@link io.etcd.jetcd.Lease#keepAlive(long, io.grpc.stub.StreamObserver)}; when it expires or is revoked,
+     * the lock is released. Unlike {@link #lock}, the lease ID must be positive.
+     *
+     * @param  name
+     *                 the identifier for the distributed shared lock to be acquired.
+     * @param  leaseId
+     *                 the ID of the lease that owns the lock if it is acquired.
+     * @return         the lock response, or a future failing with {@link LockAlreadyHeldException}
+     */
+    default CompletableFuture<LockResponse> tryLock(ByteSequence name, long leaseId) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("Non-blocking lock is not supported"));
+    }
 
     /**
      * Release the lock identified by the given key.
