@@ -347,7 +347,7 @@ final class LeaseImpl extends Impl implements Lease {
 
             renewal.future.whenComplete((response, throwable) -> {
                 if (renewal.future.isCancelled()) {
-                    remove(renewal);
+                    removeIfUnwritten(renewal);
                 }
             });
 
@@ -493,8 +493,14 @@ final class LeaseImpl extends Impl implements Lease {
             return drained;
         }
 
-        private void remove(PendingKeepAlive renewal) {
+        private void removeIfUnwritten(PendingKeepAlive renewal) {
             synchronized (lock) {
+                // Once handed to the writer, this request still consumes one response. Keep its
+                // place so a late reply cannot complete the next renewal of the same lease.
+                if (renewal.written) {
+                    return;
+                }
+
                 final ArrayDeque<PendingKeepAlive> queue = pendingByLease.get(renewal.leaseId);
 
                 if (queue != null) {

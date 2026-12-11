@@ -105,6 +105,22 @@ public class LeaseKeepAliveOnceReuseTest {
     }
 
     @Test
+    public void cancelledRenewalDoesNotPassItsResponseToTheNextCall() throws Exception {
+        leaseService.hold();
+        var cancelled = leaseClient.keepAliveOnce(FIRST_LEASE_ID);
+        await().atMost(5, TimeUnit.SECONDS).until(() -> leaseService.requests().size() == 1);
+        assertThat(cancelled.cancel(false)).isTrue();
+
+        var next = leaseClient.keepAliveOnce(FIRST_LEASE_ID);
+        await().atMost(5, TimeUnit.SECONDS).until(() -> leaseService.requests().size() == 2);
+        leaseService.reply(FIRST_LEASE_ID, 0);
+        leaseService.reply(FIRST_LEASE_ID, TTL_SECONDS);
+
+        assertThat(next.get(5, TimeUnit.SECONDS).getTTL()).isEqualTo(TTL_SECONDS);
+        assertThat(leaseService.streamsOpened()).isEqualTo(1);
+    }
+
+    @Test
     public void missingLeaseOnlyFailsItsOwnRenewal() throws Exception {
         leaseService.missingLeaseId(SECOND_LEASE_ID);
 
@@ -215,6 +231,11 @@ public class LeaseKeepAliveOnceReuseTest {
         private volatile FirstStreamBehavior firstStreamBehavior = FirstStreamBehavior.RESPOND;
         private volatile Status firstStreamFailure;
         private volatile long missingLeaseId = -1;
+        private volatile StreamObserver<LeaseKeepAliveResponse> heldResponses;
+
+        void reply(long id, long ttl) {
+            heldResponses.onNext(LeaseKeepAliveResponse.newBuilder().setID(id).setTTL(ttl).build());
+        }
 
         void failFirstStreamWith(Status status) {
             firstStreamFailure = status;
@@ -259,6 +280,9 @@ public class LeaseKeepAliveOnceReuseTest {
             final boolean firstStream = streamsOpened.incrementAndGet() == 1;
             final FirstStreamBehavior behavior = firstStream ? firstStreamBehavior : FirstStreamBehavior.RESPOND;
             final Status failure = firstStream ? firstStreamFailure : null;
+            if (behavior == FirstStreamBehavior.HOLD) {
+                heldResponses = responses;
+            }
 
             return new StreamObserver<LeaseKeepAliveRequest>() {
                 private boolean ended;
