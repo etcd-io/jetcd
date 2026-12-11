@@ -67,7 +67,11 @@ To build one ssl secured client, refer to [secured client config](docs/SslConfig
 
 For full etcd v3 API, pleases refer to the [official API documentation](https://etcd.io/docs/current/learning/api/).
 
-### Callback threading
+### Examples
+
+The [jetcd-ctl](https://github.com/etcd-io/jetcd/tree/master/jetcd-ctl) is a standalone projects that show usage of jetcd.
+
+#### Callback threading
 
 Since jetcd 0.8.7, `Client.builder()` uses the gRPC Netty transport by default. Calling
 `useVertx()` or `vertx(vertx)` opts into the Vert.x transport. Each Vert.x gRPC
@@ -81,10 +85,6 @@ executor to an async stage to keep that work off the event loop.
 CompletableFuture<Void> processed = kvClient.get(key)
     .thenAcceptAsync(result -> System.out.println(result.getCount()), callbackExecutor);
 ```
-
-### Examples
-
-The [jetcd-ctl](https://github.com/etcd-io/jetcd/tree/master/jetcd-ctl) is a standalone projects that show usage of jetcd.
 
 ## Launcher
 
