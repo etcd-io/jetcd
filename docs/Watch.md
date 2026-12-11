@@ -1,6 +1,15 @@
 # Overview
 
-The Watch provide methods to watch on a key interval and cancel a watcher. If the watcher is disconnected on error, it will be resumed automatically.
+Use `Watch` to observe changes to a key or range and close the watcher when it
+is no longer needed. Jetcd attempts to resume the same watch after a retryable
+transport error, so an `onError` callback can be followed by more events.
+
+With `WatchOption.builder().withRequireLeader(true)`, an etcd `no leader`
+response closes the watcher. To restart after quorum returns, create a new
+watch using the next revision your application needs. If that revision has
+been compacted, read a fresh snapshot and watch from its revision plus one.
+With the default option, a stream connected to an etcd member without quorum
+can stay open without delivering events.
 
 # Goals
 

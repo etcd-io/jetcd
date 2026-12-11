@@ -33,6 +33,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatcher;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -43,6 +46,7 @@ import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.api.Event;
 import io.etcd.jetcd.api.Event.EventType;
+import io.etcd.jetcd.api.VertxWatchGrpc.WatchVertxStub;
 import io.etcd.jetcd.api.WatchGrpc.WatchImplBase;
 import io.etcd.jetcd.api.WatchRequest;
 import io.etcd.jetcd.api.WatchResponse;
@@ -54,14 +58,19 @@ import io.etcd.jetcd.test.GrpcServerExtension;
 import io.etcd.jetcd.watch.WatchEvent;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import io.vertx.core.Handler;
 
 import static io.etcd.jetcd.impl.TestUtil.bytesOf;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @Timeout(value = 30)
 @ExtendWith(MockitoExtension.class)
@@ -147,6 +156,31 @@ public class WatchUnitTest {
 
         assertThatExceptionOfType(ClosedClientException.class)
             .isThrownBy(() -> watchClient.watch(KEY, Watch.listener(TestUtil::noOpWatchResponseConsumer)));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "connection lost")
+    public void closingWatchClientInConnectionErrorCallbackDoesNotScheduleReconnect(String description) {
+        var stub = mock(WatchVertxStub.class);
+        var connection = mock(ClientConnectionManager.class);
+        var errorHandler = new AtomicReference<Handler<Throwable>>();
+        when(connection.getNamespace()).thenReturn(ByteSequence.EMPTY);
+        when(connection.<WatchVertxStub> newStub(any())).thenReturn(stub);
+        when(stub.watchWithHandler(any(), any(), any(), any())).thenAnswer(invocation -> {
+            errorHandler.set(invocation.getArgument(3));
+            return null;
+        });
+
+        try (Watch client = new WatchImpl(connection)) {
+            Watch.Watcher watcher = client.watch(KEY,
+                Watch.listener(TestUtil::noOpWatchResponseConsumer, ignored -> client.close()));
+
+            assertThatCode(
+                () -> errorHandler.get().handle(Status.UNAVAILABLE.withDescription(description).asRuntimeException()))
+                .doesNotThrowAnyException();
+            assertThat(watcher.isClosed()).isTrue();
+        }
     }
 
     @Test
