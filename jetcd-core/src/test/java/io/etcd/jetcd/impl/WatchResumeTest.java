@@ -16,6 +16,7 @@
 
 package io.etcd.jetcd.impl;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -29,6 +30,7 @@ import io.etcd.jetcd.Client;
 import io.etcd.jetcd.KV;
 import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.Watch.Watcher;
+import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 import io.etcd.jetcd.watch.WatchEvent.EventType;
 import io.etcd.jetcd.watch.WatchResponse;
@@ -42,6 +44,8 @@ public class WatchResumeTest {
     @RegisterExtension
     public static final EtcdClusterExtension cluster = EtcdClusterExtension.builder()
         .withNodes(3)
+        // A resumed watch needs the same revision history after the containers are recreated.
+        .withMountDirectory(true)
         .build();
 
     @ParameterizedTest
@@ -55,7 +59,16 @@ public class WatchResumeTest {
             final ByteSequence value = TestUtil.randomByteSequence();
             final AtomicReference<WatchResponse> ref = new AtomicReference<>();
 
-            try (Watcher watcher = watchClient.watch(key, ref::set)) {
+            CountDownLatch created = new CountDownLatch(1);
+            WatchOption option = WatchOption.builder().withCreateNotify(true).build();
+            try (Watcher watcher = watchClient.watch(key, option, response -> {
+                if (response.isCreatedNotify()) {
+                    created.countDown();
+                } else {
+                    ref.set(response);
+                }
+            })) {
+                assertThat(created.await(10, TimeUnit.SECONDS)).isTrue();
                 cluster.restart(delaySec, TimeUnit.SECONDS);
 
                 kvClient.put(key, value).get();

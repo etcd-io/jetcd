@@ -91,6 +91,11 @@ Client client = Client.builder().endpoints(cluster.clientEndpoints()).build();
 This launcher uses the Testcontainers framework.
 For more info and prerequisites visit [testcontainers.org](https://www.testcontainers.org).
 
+The launcher keeps etcd's data directory inside each container by default.
+Tests that depend on the former host-mounted directory can opt in with
+`Etcd.builder().withMountedDataDirectory(true)`. Use this option only when the
+test needs a host mount, since etcd may create files owned by its container user.
+
 ## Versioning
 
 The project follows [Semantic Versioning](http://semver.org/).
