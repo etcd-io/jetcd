@@ -339,7 +339,8 @@ final class WatchImpl extends Impl implements Watch {
                 started.set(false);
             }
             if (shouldReschedule) {
-                if (etcdException.getMessage().contains("etcdserver: permission denied")) {
+                String message = etcdException.getMessage();
+                if (message != null && message.contains("etcdserver: permission denied")) {
                     // potentially access token expired
                     connectionManager().authCredential().refresh();
                 }

@@ -33,6 +33,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatcher;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -155,8 +158,10 @@ public class WatchUnitTest {
             .isThrownBy(() -> watchClient.watch(KEY, Watch.listener(TestUtil::noOpWatchResponseConsumer)));
     }
 
-    @Test
-    public void closingWatchClientInConnectionErrorCallbackDoesNotScheduleReconnect() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "connection lost")
+    public void closingWatchClientInConnectionErrorCallbackDoesNotScheduleReconnect(String description) {
         var stub = mock(WatchVertxStub.class);
         var connection = mock(ClientConnectionManager.class);
         var errorHandler = new AtomicReference<Handler<Throwable>>();
@@ -172,7 +177,7 @@ public class WatchUnitTest {
                 Watch.listener(TestUtil::noOpWatchResponseConsumer, ignored -> client.close()));
 
             assertThatCode(
-                () -> errorHandler.get().handle(Status.UNAVAILABLE.withDescription("connection lost").asRuntimeException()))
+                () -> errorHandler.get().handle(Status.UNAVAILABLE.withDescription(description).asRuntimeException()))
                 .doesNotThrowAnyException();
             assertThat(watcher.isClosed()).isTrue();
         }
