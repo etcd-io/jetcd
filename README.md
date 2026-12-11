@@ -71,6 +71,21 @@ For full etcd v3 API, pleases refer to the [official API documentation](https://
 
 The [jetcd-ctl](https://github.com/etcd-io/jetcd/tree/master/jetcd-ctl) is a standalone projects that show usage of jetcd.
 
+#### Callback threading
+
+Since jetcd 0.8.7, `Client.builder()` uses the gRPC Netty transport by default. Calling
+`useVertx()` or `vertx(vertx)` opts into the Vert.x transport. Each Vert.x gRPC
+channel uses one event loop regardless of the size of the Vert.x event-loop pool.
+
+A non-async `CompletableFuture` callback can run on the event loop that completes the future.
+For callbacks that block or take significant time, pass an application-managed worker
+executor to an async stage to keep that work off the event loop.
+
+```java
+CompletableFuture<Void> processed = kvClient.get(key)
+    .thenAcceptAsync(result -> System.out.println(result.getCount()), callbackExecutor);
+```
+
 ## Launcher
 
 The `io.etcd:jetcd-test` offers a convenient utility to programmatically start & stop an isolated `etcd` server.  This can be very useful e.g. for integration testing, like so:
