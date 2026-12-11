@@ -45,6 +45,7 @@ import io.etcd.jetcd.test.EtcdClusterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @Timeout(value = 2, unit = TimeUnit.MINUTES)
@@ -242,6 +243,28 @@ public class LockTest {
         locksToRelease.add(second.getKey());
 
         assertThat(second.getKey()).isNotEqualTo(first.getKey());
+    }
+
+    @Test
+    public void tryLockDoesNotRemoveAnExistingWaiterUsingTheSameLease() throws Exception {
+        initializeLockCLient(false);
+        LockResponse owner = lockClient.lock(SAMPLE_NAME, grantLease(30)).get(5, TimeUnit.SECONDS);
+        locksToRelease.add(owner.getKey());
+
+        long lease = grantLease(30);
+        ByteSequence key = SAMPLE_NAME.concat(ByteSequence.from("/" + Long.toHexString(lease), StandardCharsets.UTF_8));
+        CompletableFuture<LockResponse> waiting = lockClient.lock(SAMPLE_NAME, lease);
+        try (Client observer = TestUtil.client(cluster).build()) {
+            await().atMost(5, TimeUnit.SECONDS).until(() -> observer.getKVClient().get(key).get().getCount() == 1);
+            assertThatThrownBy(() -> lockClient.tryLock(SAMPLE_NAME, lease).get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(LockAlreadyHeldException.class);
+            assertThat(observer.getKVClient().get(key).get(5, TimeUnit.SECONDS).getCount()).isEqualTo(1);
+        } finally {
+            lockClient.unlock(owner.getKey()).get(5, TimeUnit.SECONDS);
+            locksToRelease.remove(owner.getKey());
+            locksToRelease.add(key);
+        }
+        assertThat(waiting.get(5, TimeUnit.SECONDS).getKey()).isEqualTo(key);
     }
 
     @Test

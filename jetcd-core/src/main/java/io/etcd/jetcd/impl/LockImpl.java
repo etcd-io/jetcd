@@ -17,38 +17,33 @@
 package io.etcd.jetcd.impl;
 
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import io.etcd.jetcd.ByteSequence;
-import io.etcd.jetcd.KV;
-import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.Lock;
+import io.etcd.jetcd.api.Compare;
+import io.etcd.jetcd.api.PutRequest;
+import io.etcd.jetcd.api.RangeRequest;
+import io.etcd.jetcd.api.RequestOp;
+import io.etcd.jetcd.api.TxnRequest;
+import io.etcd.jetcd.api.VertxKVGrpc;
 import io.etcd.jetcd.api.lock.LockRequest;
 import io.etcd.jetcd.api.lock.UnlockRequest;
 import io.etcd.jetcd.api.lock.VertxLockGrpc;
-import io.etcd.jetcd.common.exception.ErrorCode;
-import io.etcd.jetcd.kv.GetResponse;
-import io.etcd.jetcd.kv.TxnResponse;
 import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.lock.UnlockResponse;
-import io.etcd.jetcd.op.Cmp;
-import io.etcd.jetcd.op.CmpTarget;
-import io.etcd.jetcd.op.Op;
-import io.etcd.jetcd.options.DeleteOption;
-import io.etcd.jetcd.options.GetOption;
-import io.etcd.jetcd.options.PutOption;
-import io.etcd.jetcd.options.TxnOption;
+import io.etcd.jetcd.options.OptionsUtil;
 import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Util;
 
-import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newEtcdException;
+import com.google.protobuf.ByteString;
+
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newLockAlreadyHeldException;
 import static java.util.Objects.requireNonNull;
 
 final class LockImpl extends Impl implements Lock {
     private final VertxLockGrpc.LockVertxStub stub;
-    private final KV kv;
+    private final VertxKVGrpc.KVVertxStub kv;
     private final ByteSequence namespace;
 
     // Lock operations are done in a context where a client is trying to implement
@@ -71,7 +66,7 @@ final class LockImpl extends Impl implements Lock {
         super(connectionManager);
 
         this.stub = connectionManager.newStub(VertxLockGrpc::newVertxStub);
-        this.kv = new KVImpl(connectionManager);
+        this.kv = Util.applyRequireLeader(true, connectionManager.newStub(VertxKVGrpc::newVertxStub));
         this.namespace = connectionManager.getNamespace();
     }
 
@@ -100,64 +95,32 @@ final class LockImpl extends Impl implements Lock {
         // The keys match the ones used by clientv3/concurrency.Mutex, which also backs etcd's lock service:
         // the lock key is "<name>/<lease id in hex>" under "<name>/".
         final ByteSequence prefix = name.concat(ByteSequence.from("/", StandardCharsets.UTF_8));
-        final ByteSequence key = prefix.concat(ByteSequence.from(Long.toHexString(leaseId), StandardCharsets.UTF_8));
+        final ByteString start = Util.prefixNamespace(prefix, namespace);
+        final ByteString end = Util.prefixNamespaceToRangeEnd(OptionsUtil.prefixEndOf(prefix), namespace);
+        final ByteString key = start.concat(ByteString.copyFromUtf8(Long.toHexString(leaseId)));
 
-        final GetOption ownerOption = GetOption.builder()
-            .isPrefix(true)
-            .withSortField(GetOption.SortTarget.CREATE)
-            .withSortOrder(GetOption.SortOrder.ASCEND)
-            .withLimit(1)
+        // Compare the entire prefix in the transaction. On contention, never create or delete
+        // a key: a blocking lock call may already be waiting under this very lease.
+        TxnRequest request = TxnRequest.newBuilder()
+            .addCompare(Compare.newBuilder().setKey(start).setRangeEnd(end)
+                .setTarget(Compare.CompareTarget.CREATE).setResult(Compare.CompareResult.EQUAL).setCreateRevision(0))
+            .addSuccess(RequestOp.newBuilder().setRequestPut(PutRequest.newBuilder().setKey(key).setLease(leaseId)))
+            .addFailure(RequestOp.newBuilder().setRequestRange(RangeRequest.newBuilder()
+                .setKey(start).setRangeEnd(end).setSortTarget(RangeRequest.SortTarget.CREATE)
+                .setSortOrder(RangeRequest.SortOrder.ASCEND).setLimit(1)))
             .build();
 
-        return kv
-            .txn(TxnOption.builder().withAutoRetry().build())
-            .If(new Cmp(key, Cmp.Op.EQUAL, CmpTarget.createRevision(0)))
-            .Then(
-                Op.put(key, ByteSequence.EMPTY, PutOption.builder().withLeaseId(leaseId).build()),
-                Op.get(prefix, ownerOption))
-            .Else(
-                Op.get(key, GetOption.DEFAULT),
-                Op.get(prefix, ownerOption))
-            .commit()
-            .thenCompose(txn -> acquired(key, txn));
-    }
-
-    private CompletableFuture<LockResponse> acquired(ByteSequence key, TxnResponse txn) {
-        final List<GetResponse> gets = txn.getGetResponses();
-        final long revision;
-
-        if (txn.isSucceeded()) {
-            revision = txn.getHeader().getRevision();
-        } else {
-            final List<KeyValue> own = gets.get(0).getKvs();
-
-            if (own.isEmpty()) {
-                return CompletableFuture
-                    .failedFuture(newEtcdException(ErrorCode.FAILED_PRECONDITION, "lock was released while acquiring it"));
+        return execute(() -> kv.txn(request), response -> {
+            if (!response.getSucceeded()) {
+                var owners = response.getResponses(0).getResponseRange();
+                if (owners.getKvsCount() == 0 || !owners.getKvs(0).getKey().equals(key)
+                    || owners.getKvs(0).getLease() != leaseId) {
+                    throw newLockAlreadyHeldException();
+                }
             }
-
-            revision = own.get(0).getCreateRevision();
-        }
-
-        final List<KeyValue> current = gets.get(txn.isSucceeded() ? 0 : 1).getKvs();
-
-        if (current.isEmpty() || current.get(0).getCreateRevision() == revision) {
-            return CompletableFuture.completedFuture(
-                new LockResponse(
-                    io.etcd.jetcd.api.lock.LockResponse.newBuilder()
-                        .setHeader(txn.getResponseHeader())
-                        .setKey(Util.prefixNamespace(key, namespace))
-                        .build(),
-                    namespace));
-        }
-
-        // A delayed cleanup or a retry must not delete a newer lock under the same lease.
-        return kv
-            .txn(TxnOption.builder().withAutoRetry().build())
-            .If(new Cmp(key, Cmp.Op.EQUAL, CmpTarget.createRevision(revision)))
-            .Then(Op.delete(key, DeleteOption.DEFAULT))
-            .commit()
-            .thenCompose(ignored -> CompletableFuture.failedFuture(newLockAlreadyHeldException()));
+            return new LockResponse(io.etcd.jetcd.api.lock.LockResponse.newBuilder()
+                .setHeader(response.getHeader()).setKey(key).build(), namespace);
+        }, Errors::isRetryableForSafeRedoOp);
     }
 
     @Override

@@ -21,6 +21,11 @@ package io.etcd.jetcd.common.exception;
  */
 public class LockAlreadyHeldException extends EtcdException {
 
+    /**
+     * Creates an exception for a lock held by another lease.
+     *
+     * @param reason the reason the attempt failed
+     */
     public LockAlreadyHeldException(String reason) {
         super(ErrorCode.FAILED_PRECONDITION, reason, null);
     }

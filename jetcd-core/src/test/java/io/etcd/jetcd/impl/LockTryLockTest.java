@@ -34,8 +34,6 @@ import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.Lock;
 import io.etcd.jetcd.api.Compare;
-import io.etcd.jetcd.api.DeleteRangeRequest;
-import io.etcd.jetcd.api.DeleteRangeResponse;
 import io.etcd.jetcd.api.KVGrpc.KVImplBase;
 import io.etcd.jetcd.api.KeyValue;
 import io.etcd.jetcd.api.PutRequest;
@@ -58,8 +56,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * {@link Lock#tryLock(ByteSequence, long)} mirrors {@code clientv3/concurrency.Mutex.TryLock}: it acquires the
- * lock with a transaction instead of the blocking lock service, and cleans up its own key when it loses.
+ * {@link Lock#tryLock(ByteSequence, long)} acquires the
+ * lock with a transaction instead of the blocking lock service, and leaves the queue untouched on contention.
  */
 @Timeout(value = 1, unit = TimeUnit.MINUTES)
 public class LockTryLockTest {
@@ -104,14 +102,14 @@ public class LockTryLockTest {
     }
 
     @Test
-    public void cleanupPreservesARecreatedLockKey() throws Exception {
+    public void contentionDoesNotWriteAQueueEntry() throws Exception {
         lockClient.tryLock(NAME, FIRST_LEASE).get(5, TimeUnit.SECONDS);
-        kvService.recreateAfterNextTxn(lockKey(SECOND_LEASE));
+        long revision = kvService.revision();
 
         assertThatThrownBy(() -> lockClient.tryLock(NAME, SECOND_LEASE).get(5, TimeUnit.SECONDS))
             .hasCauseInstanceOf(LockAlreadyHeldException.class);
 
-        assertThat(kvService.contains(lockKey(SECOND_LEASE))).isTrue();
+        assertThat(kvService.revision()).isEqualTo(revision);
     }
 
     @Test
@@ -146,16 +144,15 @@ public class LockTryLockTest {
     }
 
     /**
-     * A minimal in-memory KV that understands the compare and the put/range/delete operations used by
+     * A minimal in-memory KV that understands the compare and the put/range operations used by
      * {@code tryLock}, keeping the create revision needed to determine the lock owner.
      */
     private static final class InMemoryKV extends KVImplBase {
         private final Map<ByteString, StoredKey> keys = new HashMap<>();
         private long revision;
-        private ByteString keyToRecreate;
 
-        synchronized void recreateAfterNextTxn(ByteSequence key) {
-            keyToRecreate = ByteString.copyFrom(key.getBytes());
+        synchronized long revision() {
+            return revision;
         }
 
         @Override
@@ -178,9 +175,6 @@ public class LockTryLockTest {
                     case REQUEST_RANGE:
                         responses.add(range(op.getRequestRange()));
                         break;
-                    case REQUEST_DELETE_RANGE:
-                        responses.add(delete(op.getRequestDeleteRange()));
-                        break;
                     default:
                         throw new AssertionError("Unexpected op: " + op.getRequestCase());
                 }
@@ -191,12 +185,6 @@ public class LockTryLockTest {
                 .setSucceeded(succeeded)
                 .addAllResponses(responses)
                 .build();
-            // Another caller removes and reacquires the key before the loser can clean up.
-            if (keyToRecreate != null) {
-                StoredKey previous = keys.get(keyToRecreate);
-                keys.put(keyToRecreate, new StoredKey(keyToRecreate, ++revision, previous.lease));
-                keyToRecreate = null;
-            }
             responseObserver.onNext(response);
             responseObserver.onCompleted();
         }
@@ -215,8 +203,9 @@ public class LockTryLockTest {
                 throw new AssertionError("Unexpected compare: " + compare);
             }
 
-            final StoredKey stored = keys.get(compare.getKey());
-            return (stored == null ? 0 : stored.createRevision) == compare.getCreateRevision();
+            List<StoredKey> matched = matching(compare.getKey(), compare.getRangeEnd());
+            return matched.isEmpty() ? compare.getCreateRevision() == 0
+                : matched.stream().allMatch(stored -> stored.createRevision == compare.getCreateRevision());
         }
 
         private ResponseOp put(PutRequest request) {
@@ -260,17 +249,6 @@ public class LockTryLockTest {
             }
 
             return ResponseOp.newBuilder().setResponseRange(response).build();
-        }
-
-        private ResponseOp delete(DeleteRangeRequest request) {
-            return ResponseOp.newBuilder().setResponseDeleteRange(deleteRange(request)).build();
-        }
-
-        private DeleteRangeResponse deleteRange(DeleteRangeRequest request) {
-            final List<StoredKey> matched = matching(request.getKey(), request.getRangeEnd());
-            matched.forEach(stored -> keys.remove(stored.key));
-
-            return DeleteRangeResponse.newBuilder().setHeader(header()).setDeleted(matched.size()).build();
         }
 
         private List<StoredKey> matching(ByteString key, ByteString rangeEnd) {

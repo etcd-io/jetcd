@@ -47,14 +47,13 @@ public interface Lock extends CloseableClient {
      * Try to acquire a lock with the given name without waiting for it to become available.
      *
      * <p>
-     * This mirrors {@code clientv3/concurrency.Mutex.TryLock} from the Go client: it uses the same keys
-     * and transactions as {@link #lock}, so a lock acquired here can be released with {@link #unlock} and
-     * excludes locks acquired with either method.
+     * This uses the same keys as {@link #lock}. A lock acquired here can be released with {@link #unlock}
+     * and excludes locks acquired with either method.
      *
      * <p>
      * If the lock is free, or already held by {@code leaseId}, the returned future completes with the lock
-     * response. If another lease holds the lock, the attempt is cleaned up and the future completes
-     * exceptionally with a {@link LockAlreadyHeldException}.
+     * response. If another lease holds the lock, the future completes exceptionally with a
+     * {@link LockAlreadyHeldException}. Existing waiters retain their place in the queue.
      *
      * <p>
      * The lease must be kept alive by the caller, for example with
@@ -67,7 +66,9 @@ public interface Lock extends CloseableClient {
      *                 the ID of the lease that owns the lock if it is acquired.
      * @return         the lock response, or a future failing with {@link LockAlreadyHeldException}
      */
-    CompletableFuture<LockResponse> tryLock(ByteSequence name, long leaseId);
+    default CompletableFuture<LockResponse> tryLock(ByteSequence name, long leaseId) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("Non-blocking lock is not supported"));
+    }
 
     /**
      * Release the lock identified by the given key.
