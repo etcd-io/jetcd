@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import io.etcd.jetcd.Client;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
 
@@ -40,14 +41,14 @@ public class ClientConnectionManagerUnitTest {
 
     @Test
     public void defaultVertxInstanceUsesNativeTransportWhenAvailable() {
-        final Vertx vertx = Vertx.vertx(ClientConnectionManager.defaultVertxOptions());
-
+        ClientConnectionManager manager = new ClientConnectionManager(Client.builder().useVertx());
+        // Ask Vert.x which transport it can actually use on this platform and classpath.
+        Vertx reference = Vertx.vertx(new VertxOptions().setPreferNativeTransport(true));
         try {
-            // vertx falls back to NIO when no native transport is on the classpath,
-            // so just assert the instance is usable either way
-            assertThat(vertx).isNotNull();
+            assertThat(manager.vertx().isNativeTransportEnabled()).isEqualTo(reference.isNativeTransportEnabled());
         } finally {
-            vertx.close();
+            manager.close();
+            reference.close().toCompletionStage().toCompletableFuture().join();
         }
     }
 }
