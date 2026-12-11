@@ -233,11 +233,20 @@ final class ClientConnectionManager {
         if (this.vertx == null) {
             synchronized (this.lock) {
                 if (this.vertx == null) {
-                    this.vertx = Vertx.vertx(new VertxOptions().setUseDaemonThread(true));
+                    this.vertx = Vertx.vertx(defaultVertxOptions());
                 }
             }
         }
 
         return this.vertx;
+    }
+
+    // Prefer the native transport so that, when available, the vertx channel factory
+    // produces epoll/kqueue channels. grpc-netty decides on its own to configure native
+    // channel options (e.g. EpollChannelOption#TCP_USER_TIMEOUT) whenever the native
+    // transport is on the classpath, and applying those to the NIO channels produced by
+    // a default Vertx instance logs "Unknown channel option" warnings (see #1429).
+    static VertxOptions defaultVertxOptions() {
+        return new VertxOptions().setUseDaemonThread(true).setPreferNativeTransport(true);
     }
 }
