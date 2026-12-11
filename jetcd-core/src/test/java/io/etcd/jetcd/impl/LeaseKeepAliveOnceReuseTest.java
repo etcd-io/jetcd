@@ -168,6 +168,7 @@ public class LeaseKeepAliveOnceReuseTest {
 
         assertThatThrownBy(() -> client.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS))
             .hasCauseInstanceOf(ClosedClientException.class);
+        assertThat(leaseService.streamsOpened()).isZero();
     }
 
     @Test
@@ -260,6 +261,17 @@ public class LeaseKeepAliveOnceReuseTest {
     }
 
     @Test
+    public void retryableStreamFailureDoesNotReopenTheStreamAfterClose() {
+        leaseService.failFirstStreamWith(Status.UNAVAILABLE, leaseClient::close);
+
+        var renewal = leaseClient.keepAliveOnce(FIRST_LEASE_ID);
+
+        assertThatThrownBy(() -> renewal.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(ClosedClientException.class);
+        assertThat(leaseService.streamsOpened()).isEqualTo(1);
+        assertThat(leaseService.requests()).containsExactly(FIRST_LEASE_ID);
+    }
+
+    @Test
     public void closeFailsPendingRenewalsWithoutRevokingLeases() {
         leaseService.hold();
 
@@ -296,6 +308,7 @@ public class LeaseKeepAliveOnceReuseTest {
 
         private volatile FirstStreamBehavior firstStreamBehavior = FirstStreamBehavior.RESPOND;
         private volatile Status firstStreamFailure;
+        private volatile Runnable beforeFirstFailure;
         private volatile long missingLeaseId = -1;
         private volatile StreamObserver<LeaseKeepAliveResponse> heldResponses;
 
@@ -304,6 +317,11 @@ public class LeaseKeepAliveOnceReuseTest {
         }
 
         void failFirstStreamWith(Status status) {
+            failFirstStreamWith(status, null);
+        }
+
+        void failFirstStreamWith(Status status, Runnable beforeFailure) {
+            beforeFirstFailure = beforeFailure;
             firstStreamFailure = status;
         }
 
@@ -364,6 +382,9 @@ public class LeaseKeepAliveOnceReuseTest {
 
                         if (failure != null) {
                             ended = true;
+                            if (beforeFirstFailure != null) {
+                                beforeFirstFailure.run();
+                            }
                             responses.onError(failure.asRuntimeException());
                             firstStreamCompleted.countDown();
                             return;
