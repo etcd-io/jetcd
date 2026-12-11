@@ -154,6 +154,9 @@ final class LeaseImpl extends Impl implements Lease {
 
     @Override
     public CompletableFuture<LeaseKeepAliveResponse> keepAliveOnce(long leaseId) {
+        if (closed) {
+            return CompletableFuture.failedFuture(newClosedLeaseClientException());
+        }
         return Failsafe
             .with(this.<LeaseKeepAliveResponse> retryPolicy(Errors::isRetryableForSafeRedoOp))
             .with(connectionManager().getExecutorService())
@@ -304,106 +307,106 @@ final class LeaseImpl extends Impl implements Lease {
      */
     private final class KeepAliveOnceStream {
         private final Object lock = new Object();
-        private final Map<Long, ArrayDeque<PendingKeepAlive>> pendingByLease;
+        private final Map<Long, ArrayDeque<PendingKeepAlive>> pendingByLease = new HashMap<>();
+        private final ArrayDeque<PendingKeepAlive> outgoing = new ArrayDeque<>();
         private WriteStream<LeaseKeepAliveRequest> requestStream;
         private long generation;
         private boolean started;
+        private boolean writing;
         private boolean closed;
 
-        KeepAliveOnceStream() {
-            this.pendingByLease = new HashMap<>();
-        }
-
-        @SuppressWarnings("FutureReturnValueIgnored")
         CompletableFuture<LeaseKeepAliveResponse> keepAlive(long leaseId) {
             final PendingKeepAlive renewal = new PendingKeepAlive(leaseId);
-            WriteStream<LeaseKeepAliveRequest> stream = null;
-            long current = 0;
-            boolean open = false;
-
-            synchronized (lock) {
-                if (closed) {
-                    renewal.future.completeExceptionally(newClosedLeaseClientException());
-                    return renewal.future;
-                }
-
-                pendingByLease.computeIfAbsent(leaseId, key -> new ArrayDeque<>()).add(renewal);
-                current = generation;
-
-                if (requestStream != null) {
-                    renewal.written = true;
-                    stream = requestStream;
-                } else if (!started) {
-                    started = true;
-                    open = true;
-                }
-            }
-
-            if (open) {
-                openStream();
-            } else if (stream != null) {
-                write(renewal, stream, current);
-            }
-
-            renewal.future.whenComplete((response, throwable) -> {
-                if (renewal.future.isCancelled()) {
-                    removeIfUnwritten(renewal);
-                }
-            });
-
-            return renewal.future;
-        }
-
-        private void openStream() {
+            final WriteStream<LeaseKeepAliveRequest> stream;
             final long current;
 
             synchronized (lock) {
-                current = ++generation;
+                if (closed) {
+                    return CompletableFuture.failedFuture(newClosedLeaseClientException());
+                }
+                outgoing.add(renewal);
+                stream = requestStream;
+                if (!started) {
+                    started = true;
+                    generation++;
+                } else if (stream == null || writing) {
+                    return renewal.future;
+                } else {
+                    writing = true;
+                }
+                current = generation;
             }
 
+            if (stream == null) {
+                openStream(current);
+            } else {
+                flush(stream, current);
+            }
+            return renewal.future;
+        }
+
+        private void openStream(long current) {
             try {
                 leaseStub.leaseKeepAliveWithHandler(
                     stream -> {
-                        final List<PendingKeepAlive> queued = new ArrayList<>();
-
+                        final boolean active;
                         synchronized (lock) {
-                            if (closed || current != generation) {
-                                stream.end();
-                                return;
+                            active = !closed && current == generation;
+                            if (active) {
+                                requestStream = stream;
+                                writing = true;
                             }
-
-                            requestStream = stream;
-                            pendingByLease
-                                .values()
-                                .forEach(queue -> queue.forEach(renewal -> {
-                                    if (!renewal.written) {
-                                        renewal.written = true;
-                                        queued.add(renewal);
-                                    }
-                                }));
                         }
-
-                        queued.forEach(renewal -> write(renewal, stream, current));
+                        if (active) {
+                            flush(stream, current);
+                        } else {
+                            stream.end();
+                        }
                     },
                     response -> handleResponse(current, response),
                     ignored -> end(
                         current,
                         newEtcdException(ErrorCode.UNAVAILABLE, "keep alive stream ended without a response")),
-                    // keep the transport failure as-is so the retry policy can classify it
                     throwable -> end(current, throwable));
             } catch (RuntimeException e) {
-                end(current, toEtcdException(e));
+                end(current, e);
             }
         }
 
-        private void write(
-            PendingKeepAlive renewal,
-            WriteStream<LeaseKeepAliveRequest> stream,
-            long current) {
+        // Only one writer may call the gRPC observer at a time. Register each response slot
+        // in wire order, but never hold the lock while calling the transport or user callbacks.
+        private void flush(WriteStream<LeaseKeepAliveRequest> stream, long current) {
+            while (true) {
+                final PendingKeepAlive renewal;
+                synchronized (lock) {
+                    if (current != generation) {
+                        return;
+                    }
+                    if (closed) {
+                        break;
+                    }
+                    renewal = outgoing.poll();
+                    if (renewal == null) {
+                        writing = false;
+                        return;
+                    }
+                    if (renewal.future.isCancelled()) {
+                        continue;
+                    }
+                    // Once sent, even a cancelled renewal must consume its own reply.
+                    pendingByLease.computeIfAbsent(renewal.leaseId, key -> new ArrayDeque<>()).add(renewal);
+                }
 
-            stream
-                .write(LeaseKeepAliveRequest.newBuilder().setID(renewal.leaseId).build())
-                .onFailure(throwable -> end(current, throwable));
+                try {
+                    stream.write(LeaseKeepAliveRequest.newBuilder().setID(renewal.leaseId).build())
+                        .onFailure(throwable -> end(current, throwable));
+                } catch (RuntimeException e) {
+                    end(current, e);
+                    return;
+                }
+            }
+            // close() deferred half-close until the active write returned.
+            stream.end();
         }
 
         private void handleResponse(long current, io.etcd.jetcd.api.LeaseKeepAliveResponse response) {
@@ -451,6 +454,7 @@ final class LeaseImpl extends Impl implements Lease {
 
                 generation++;
                 started = false;
+                writing = false;
                 requestStream = null;
 
                 failed = drainPending();
@@ -469,7 +473,7 @@ final class LeaseImpl extends Impl implements Lease {
                 }
 
                 closed = true;
-                stream = requestStream;
+                stream = writing ? null : requestStream;
                 requestStream = null;
                 failed = drainPending();
             }
@@ -483,40 +487,17 @@ final class LeaseImpl extends Impl implements Lease {
         }
 
         private List<PendingKeepAlive> drainPending() {
-            final List<PendingKeepAlive> drained = new ArrayList<>();
-
-            if (!pendingByLease.isEmpty()) {
-                pendingByLease.values().forEach(drained::addAll);
-                pendingByLease.clear();
-            }
-
+            final List<PendingKeepAlive> drained = new ArrayList<>(outgoing);
+            outgoing.clear();
+            pendingByLease.values().forEach(drained::addAll);
+            pendingByLease.clear();
             return drained;
-        }
-
-        private void removeIfUnwritten(PendingKeepAlive renewal) {
-            synchronized (lock) {
-                // Once handed to the writer, this request still consumes one response. Keep its
-                // place so a late reply cannot complete the next renewal of the same lease.
-                if (renewal.written) {
-                    return;
-                }
-
-                final ArrayDeque<PendingKeepAlive> queue = pendingByLease.get(renewal.leaseId);
-
-                if (queue != null) {
-                    queue.remove(renewal);
-                    if (queue.isEmpty()) {
-                        pendingByLease.remove(renewal.leaseId);
-                    }
-                }
-            }
         }
     }
 
     private static final class PendingKeepAlive {
         private final long leaseId;
         private final CompletableFuture<LeaseKeepAliveResponse> future;
-        private boolean written;
 
         PendingKeepAlive(long leaseId) {
             this.leaseId = leaseId;

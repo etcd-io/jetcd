@@ -40,9 +40,18 @@ import io.etcd.jetcd.api.LeaseRevokeResponse;
 import io.etcd.jetcd.common.exception.ClosedClientException;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.test.GrpcServerExtension;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
+import io.grpc.ForwardingClientCall;
+import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.stub.StreamObserver;
+
+import com.google.common.util.concurrent.MoreExecutors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -102,6 +111,63 @@ public class LeaseKeepAliveOnceReuseTest {
         }
 
         assertThat(leaseService.streamsOpened()).isEqualTo(1);
+    }
+
+    @Test
+    public void renewalsDoNotOverlapWritesOnTheSharedStream() throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ClientInterceptor pauseFirstWrite = new ClientInterceptor() {
+            @Override
+            public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+                MethodDescriptor<ReqT, RespT> method, CallOptions options, Channel next) {
+                return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(next.newCall(method, options)) {
+                    @Override
+                    public void sendMessage(ReqT message) {
+                        if (((LeaseKeepAliveRequest) message).getID() == FIRST_LEASE_ID) {
+                            writing.countDown();
+                            try {
+                                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                throw new AssertionError(e);
+                            }
+                        }
+                        super.sendMessage(message);
+                    }
+                };
+            }
+        };
+        var channel = InProcessChannelBuilder.forName(grpcServer.getServerName())
+            .directExecutor().intercept(pauseFirstWrite).build();
+        var executor = MoreExecutors.newDirectExecutorService();
+        var connection = new ClientConnectionManager(Client.builder().executorService(executor), channel);
+        try (Lease client = new LeaseImpl(connection)) {
+            var first = CompletableFuture.completedFuture(FIRST_LEASE_ID).thenComposeAsync(client::keepAliveOnce);
+            assertThat(writing.await(5, TimeUnit.SECONDS)).isTrue();
+            var cancelled = client.keepAliveOnce(SECOND_LEASE_ID);
+            assertThat(cancelled.cancel(false)).isTrue();
+            var second = client.keepAliveOnce(SECOND_LEASE_ID);
+            release.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS).getID()).isEqualTo(FIRST_LEASE_ID);
+            assertThat(second.get(5, TimeUnit.SECONDS).getID()).isEqualTo(SECOND_LEASE_ID);
+            assertThat(leaseService.requests()).containsExactly(FIRST_LEASE_ID, SECOND_LEASE_ID);
+        } finally {
+            release.countDown();
+            connection.close();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void renewalAfterConnectionShutdownReportsClosedClient() {
+        ClientConnectionManager connection = new ClientConnectionManager(Client.builder(), grpcServer.getChannel());
+        Lease client = new LeaseImpl(connection);
+        client.close();
+        connection.close();
+
+        assertThatThrownBy(() -> client.keepAliveOnce(FIRST_LEASE_ID).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(ClosedClientException.class);
     }
 
     @Test
