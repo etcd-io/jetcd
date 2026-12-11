@@ -161,6 +161,63 @@ public class WatchUnitTest {
     }
 
     @Test
+    public void negativeStartRevisionResumesAfterTheCreationRevision() {
+        try (Watch.Watcher watcher = watchClient.watch(KEY, WatchOption.builder().withRevision(-1).build(),
+            Watch.listener(TestUtil::noOpWatchResponseConsumer))) {
+            var stream = responseObserverRef.get();
+            stream.onNext(createWatchResponse(1).toBuilder()
+                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(20)).build());
+            stream.onError(Status.UNAVAILABLE.asRuntimeException());
+
+            verify(requestStreamObserverMock, timeout(3000)).onNext(argThat(
+                request -> request.hasCreateRequest() && request.getCreateRequest().getStartRevision() == 21));
+        }
+    }
+
+    @Test
+    public void reconnectStartsAfterTheLastProgressRevision() {
+        try (Watch.Watcher watcher = watchClient.watch(KEY, WatchOption.builder().withProgressNotify(true).build(),
+            Watch.listener(TestUtil::noOpWatchResponseConsumer))) {
+            var stream = responseObserverRef.get();
+            stream.onNext(createWatchResponse(1).toBuilder()
+                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(20)).build());
+            stream.onNext(WatchResponse.newBuilder().setWatchId(1)
+                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(25)).build());
+            stream.onError(Status.UNAVAILABLE.asRuntimeException());
+
+            verify(requestStreamObserverMock, timeout(3000)).onNext(argThat(
+                request -> request.hasCreateRequest() && request.getCreateRequest().getStartRevision() == 26));
+        }
+    }
+
+    @Test
+    public void repeatedReconnectsPreserveTheNextUndeliveredRevision() {
+        var received = new AtomicReference<io.etcd.jetcd.watch.WatchResponse>();
+        try (Watch.Watcher watcher = watchClient.watch(KEY, WatchOption.builder().withRevision(10).build(),
+            Watch.listener(received::set))) {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                verify(requestStreamObserverMock, timeout(5000).times(attempt)).onNext(argThat(
+                    request -> request.hasCreateRequest() && request.getCreateRequest().getStartRevision() == 10));
+                var responseObserver = responseObserverRef.get();
+                responseObserver.onNext(createWatchResponse(attempt).toBuilder()
+                    .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(20 + attempt)).build());
+                if (attempt < 3) {
+                    Status failure = attempt == 1 ? Status.UNAVAILABLE.withDescription("connection lost") : Status.UNAVAILABLE;
+                    responseObserver.onError(failure.asRuntimeException());
+                }
+            }
+
+            responseObserverRef.get().onNext(WatchResponse.newBuilder().setWatchId(3)
+                .addEvents(Event.newBuilder()
+                    .setKv(io.etcd.jetcd.api.KeyValue.newBuilder().setModRevision(10)))
+                .build());
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(
+                () -> assertThat(received.get()).isNotNull().satisfies(response -> assertThat(response.getEvents())
+                    .singleElement().satisfies(event -> assertThat(event.getKeyValue().getModRevision()).isEqualTo(10))));
+        }
+    }
+
+    @Test
     public void testWatcherListenOnResponse() throws InterruptedException {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<io.etcd.jetcd.watch.WatchResponse> ref = new AtomicReference<>();
