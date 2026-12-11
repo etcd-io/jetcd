@@ -265,7 +265,7 @@ final class WatchImpl extends Impl implements Watch {
                 }
 
                 // A watch created with an explicit revision can still have historical events to deliver.
-                if (revision == 0) {
+                if (revision <= 0) {
                     revision = response.getHeader().getRevision() + 1;
                 }
                 id = response.getWatchId();
@@ -293,7 +293,8 @@ final class WatchImpl extends Impl implements Watch {
                 handleError(toEtcdException(error), false);
             } else if (io.etcd.jetcd.watch.WatchResponse.isProgressNotify(response)) {
                 listener.onNext(new io.etcd.jetcd.watch.WatchResponse(response));
-                revision = Math.max(revision, response.getHeader().getRevision());
+                // Progress covers the header revision, and start_revision is inclusive.
+                revision = Math.max(revision, response.getHeader().getRevision() + 1);
             } else if (response.getEventsCount() == 0 && option.isProgressNotify()) {
 
                 //
@@ -312,7 +313,6 @@ final class WatchImpl extends Impl implements Watch {
                 //   https://coreos.com/etcd/docs/latest/learning/api.html#watch-streams
                 //
                 listener.onNext(new io.etcd.jetcd.watch.WatchResponse(response, namespace));
-                revision = response.getHeader().getRevision();
             } else if (response.getEventsCount() > 0) {
                 listener.onNext(new io.etcd.jetcd.watch.WatchResponse(response, namespace));
                 revision = response.getEvents(response.getEventsCount() - 1).getKv().getModRevision() + 1;

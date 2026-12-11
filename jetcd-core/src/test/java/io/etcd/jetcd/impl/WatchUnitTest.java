@@ -161,6 +161,36 @@ public class WatchUnitTest {
     }
 
     @Test
+    public void negativeStartRevisionResumesAfterTheCreationRevision() {
+        try (Watch.Watcher watcher = watchClient.watch(KEY, WatchOption.builder().withRevision(-1).build(),
+            Watch.listener(TestUtil::noOpWatchResponseConsumer))) {
+            var stream = responseObserverRef.get();
+            stream.onNext(createWatchResponse(1).toBuilder()
+                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(20)).build());
+            stream.onError(Status.UNAVAILABLE.asRuntimeException());
+
+            verify(requestStreamObserverMock, timeout(3000)).onNext(argThat(
+                request -> request.hasCreateRequest() && request.getCreateRequest().getStartRevision() == 21));
+        }
+    }
+
+    @Test
+    public void reconnectStartsAfterTheLastProgressRevision() {
+        try (Watch.Watcher watcher = watchClient.watch(KEY, WatchOption.builder().withProgressNotify(true).build(),
+            Watch.listener(TestUtil::noOpWatchResponseConsumer))) {
+            var stream = responseObserverRef.get();
+            stream.onNext(createWatchResponse(1).toBuilder()
+                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(20)).build());
+            stream.onNext(WatchResponse.newBuilder().setWatchId(1)
+                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(25)).build());
+            stream.onError(Status.UNAVAILABLE.asRuntimeException());
+
+            verify(requestStreamObserverMock, timeout(3000)).onNext(argThat(
+                request -> request.hasCreateRequest() && request.getCreateRequest().getStartRevision() == 26));
+        }
+    }
+
+    @Test
     public void repeatedReconnectsPreserveTheNextUndeliveredRevision() {
         var received = new AtomicReference<io.etcd.jetcd.watch.WatchResponse>();
         try (Watch.Watcher watcher = watchClient.watch(KEY, WatchOption.builder().withRevision(10).build(),
