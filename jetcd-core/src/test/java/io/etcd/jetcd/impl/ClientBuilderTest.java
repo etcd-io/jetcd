@@ -18,6 +18,7 @@ package io.etcd.jetcd.impl;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Iterator;
 import java.util.Random;
 import java.util.stream.Stream;
 
@@ -64,6 +65,17 @@ public class ClientBuilderTest {
         try (Client client = builder.build()) {
             assertThat(client.getKVClient()).isNotNull();
         }
+    }
+
+    @Test
+    public void testEndPoints_SinglePassIterable() {
+        URI first = URI.create("http://first:2379");
+        URI second = URI.create("http://second:2380");
+        Iterator<URI> iterator = Stream.of(first, second, first).iterator();
+        Iterable<URI> endpoints = () -> iterator;
+
+        ClientBuilder builder = Client.builder().endpoints(endpoints);
+        assertThat(URI.create(builder.target()).getPath()).isEqualTo("/first:2379,second:2380");
     }
 
     @Test

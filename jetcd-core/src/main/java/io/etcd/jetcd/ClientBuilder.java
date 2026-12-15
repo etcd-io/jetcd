@@ -136,14 +136,13 @@ public final class ClientBuilder implements Cloneable {
     public ClientBuilder endpoints(Iterable<URI> endpoints) {
         Objects.requireNonNull(endpoints, "endpoints can't be null");
 
-        endpoints.forEach(e -> {
-            if (e.getHost() == null) {
-                throw new IllegalArgumentException("Unable to compute target from endpoint: '" + e + "'");
-            }
-        });
-
         final String target = StreamSupport.stream(endpoints.spliterator(), false)
-            .map(e -> e.getHost() + (e.getPort() != -1 ? ":" + e.getPort() : ""))
+            .map(e -> {
+                if (e.getHost() == null) {
+                    throw new IllegalArgumentException("Unable to compute target from endpoint: '" + e + "'");
+                }
+                return e.getHost() + (e.getPort() != -1 ? ":" + e.getPort() : "");
+            })
             .distinct()
             .collect(Collectors.joining(","));
 
