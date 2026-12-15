@@ -669,20 +669,17 @@ public final class ClientBuilder implements Cloneable {
     /**
      * Set the connection timeout.
      *
-     * @param  connectTimeout Sets the connection timeout.
-     *                        Clients connecting to fault tolerant etcd clusters (eg, clusters with more than 2 etcd server
-     *                        peers/endpoints)
-     *                        should consider a value that will allow switching timely from a crashed/partitioned peer to
-     *                        a consensus peer.
-     * @return                this builder
+     * For clusters with multiple endpoints, choose a timeout that lets the client
+     * switch to another peer promptly if a connection fails.
+     *
+     * @param  connectTimeout           the timeout in milliseconds after truncation, or null to restore the default
+     * @return                          this builder
+     * @throws IllegalArgumentException if the timeout is negative or its millisecond value exceeds Integer.MAX_VALUE
      */
     public ClientBuilder connectTimeout(Duration connectTimeout) {
-        if (connectTimeout != null) {
-            long millis = connectTimeout.toMillis();
-            if ((int) millis != millis) {
-                throw new IllegalArgumentException("connectTimeout outside of its bounds, max value: " +
-                    Integer.MAX_VALUE);
-            }
+        if (connectTimeout != null && (connectTimeout.isNegative()
+            || connectTimeout.compareTo(Duration.ofMillis(Integer.MAX_VALUE + 1L)) >= 0)) {
+            throw new IllegalArgumentException("connectTimeout must be between 0 and " + Integer.MAX_VALUE + " milliseconds");
         }
         this.connectTimeout = connectTimeout;
         return this;
