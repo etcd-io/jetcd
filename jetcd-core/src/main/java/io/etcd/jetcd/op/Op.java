@@ -125,9 +125,9 @@ public abstract class Op {
 
         private TxnOp(Cmp[] cmps, Op[] thenOps, Op[] elseOps) {
             super(Type.TXN, null);
-            this.cmps = cmps;
-            this.thenOps = thenOps;
-            this.elseOps = elseOps;
+            this.cmps = cmps == null ? null : cmps.clone();
+            this.thenOps = thenOps == null ? null : thenOps.clone();
+            this.elseOps = elseOps == null ? null : elseOps.clone();
         }
 
         @Override

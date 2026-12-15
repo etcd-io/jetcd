@@ -18,15 +18,44 @@ package io.etcd.jetcd.op;
 
 import org.junit.jupiter.api.Test;
 
+import io.etcd.jetcd.ByteSequence;
+import io.etcd.jetcd.api.TxnRequest;
 import io.etcd.jetcd.options.PutOption;
 
 import static io.etcd.jetcd.impl.TestUtil.bytesOf;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class TxnTest {
 
     private static final Cmp CMP = new Cmp(bytesOf("key"), Cmp.Op.GREATER, CmpTarget.value(bytesOf("value")));
     private static final Op OP = Op.put(bytesOf("key2"), bytesOf("value2"), PutOption.DEFAULT);
+
+    @Test
+    public void testNestedTxnSnapshotsInputArrays() {
+        Cmp[] conditions = { CMP };
+        Op[] success = { OP };
+        Op fallback = Op.put(bytesOf("fallback"), bytesOf("value"), PutOption.DEFAULT);
+        Op[] failure = { fallback };
+        Op nested = Op.txn(conditions, success, failure);
+
+        conditions[0] = new Cmp(bytesOf("other"), Cmp.Op.EQUAL, CmpTarget.version(1));
+        success[0] = fallback;
+        failure[0] = OP;
+
+        TxnRequest request = nested.toRequestOp(ByteSequence.EMPTY).getRequestTxn();
+        assertThat(request.getCompare(0).getKey().toStringUtf8()).isEqualTo("key");
+        assertThat(request.getSuccess(0).getRequestPut().getKey().toStringUtf8()).isEqualTo("key2");
+        assertThat(request.getFailure(0).getRequestPut().getKey().toStringUtf8()).isEqualTo("fallback");
+    }
+
+    @Test
+    public void testNestedTxnAllowsOmittedBranches() {
+        TxnRequest request = Op.txn(null, new Op[] { OP }, null).toRequestOp(ByteSequence.EMPTY).getRequestTxn();
+        assertThat(request.getCompareCount()).isZero();
+        assertThat(request.getSuccessCount()).isOne();
+        assertThat(request.getFailureCount()).isZero();
+    }
 
     @Test
     @SuppressWarnings("FutureReturnValueIgnored") // CompletableFuture is null
