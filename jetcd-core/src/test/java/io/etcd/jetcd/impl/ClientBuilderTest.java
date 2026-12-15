@@ -18,6 +18,7 @@ package io.etcd.jetcd.impl;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.Random;
 import java.util.stream.Stream;
 
@@ -64,6 +65,29 @@ public class ClientBuilderTest {
         try (Client client = builder.build()) {
             assertThat(client.getKVClient()).isNotNull();
         }
+    }
+
+    @Test
+    public void testConnectTimeoutRejectsInvalidDurations() {
+        ClientBuilder builder = Client.builder().connectTimeout(Duration.ofSeconds(1));
+        assertThatThrownBy(() -> builder.connectTimeout(Duration.ofMillis(-1))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> builder.connectTimeout(Duration.ofNanos(-1))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> builder.connectTimeout(Duration.ofMillis(Integer.MAX_VALUE + 1L)))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> builder.connectTimeout(Duration.ofSeconds(Long.MAX_VALUE)))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(builder.connectTimeout()).isEqualTo(Duration.ofSeconds(1));
+    }
+
+    @Test
+    public void testConnectTimeoutBoundsAndReset() {
+        ClientBuilder builder = Client.builder();
+        Duration max = Duration.ofMillis(Integer.MAX_VALUE);
+        assertThat(builder.connectTimeout(max).connectTimeout()).isEqualTo(max);
+        Duration fractional = max.plusNanos(1);
+        assertThat(builder.connectTimeout(fractional).connectTimeout()).isEqualTo(fractional);
+        assertThat(builder.connectTimeout(Duration.ZERO).connectTimeout()).isEqualTo(Duration.ZERO);
+        assertThat(builder.connectTimeout(null).connectTimeout()).isNull();
     }
 
     @Test
