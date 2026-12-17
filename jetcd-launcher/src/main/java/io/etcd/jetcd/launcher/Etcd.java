@@ -57,7 +57,7 @@ public final class Etcd {
         private boolean debug = false;
         private List<String> additionalArgs;
         private Network network;
-        private boolean shouldMountDataDirectory = true;
+        private boolean shouldMountDataDirectory = false;
         private String user;
 
         public Builder withClusterName(String clusterName) {
