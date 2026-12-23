@@ -82,9 +82,12 @@ final class LockImpl extends Impl implements Lock {
         CompletableFuture<LockResponse> result = new CompletableFuture<LockResponse>() {
             @Override
             public boolean cancel(boolean mayInterruptIfRunning) {
-                cancellable.cancel(null);
-                pending.cancel(mayInterruptIfRunning);
-                return super.cancel(mayInterruptIfRunning);
+                boolean cancelled = super.cancel(mayInterruptIfRunning);
+                if (cancelled) {
+                    cancellable.cancel(null);
+                    pending.cancel(mayInterruptIfRunning);
+                }
+                return cancelled;
             }
         };
         pending.whenComplete((response, error) -> {
