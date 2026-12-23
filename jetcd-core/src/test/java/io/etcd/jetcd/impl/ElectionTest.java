@@ -37,6 +37,7 @@ import static io.etcd.jetcd.impl.TestUtil.randomByteSequence;
 import static io.etcd.jetcd.impl.TestUtil.randomString;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
+import static org.awaitility.Awaitility.await;
 
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 public class ElectionTest {
@@ -57,6 +58,38 @@ public class ElectionTest {
         electionClient = client.getElectionClient();
         leaseClient = client.getLeaseClient();
         kvClient = client.getKVClient();
+    }
+
+    @Test
+    public void cancelWaitingCampaignRemovesTheCandidate() throws Exception {
+        ByteSequence electionName = ByteSequence.from(randomString(), StandardCharsets.UTF_8);
+        long leaderLease = leaseClient.grant(30).get().getID();
+        CampaignResponse leader = electionClient.campaign(electionName, leaderLease,
+            ByteSequence.from("leader", StandardCharsets.UTF_8)).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+
+        long waiterLease = leaseClient.grant(30).get().getID();
+        CompletableFuture<CampaignResponse> waiting = electionClient.campaign(electionName, waiterLease,
+            ByteSequence.from("waiter", StandardCharsets.UTF_8));
+
+        GetOption prefix = GetOption.builder().isPrefix(true).build();
+        await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
+            .until(() -> kvClient.get(electionName, prefix).get().getCount() == 2);
+
+        assertThat(waiting.cancel(true)).isTrue();
+        await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
+            .until(() -> kvClient.get(electionName, prefix).get().getCount() == 1);
+
+        electionClient.resign(leader.getLeader()).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+
+        long nextLease = leaseClient.grant(30).get().getID();
+        CampaignResponse next = electionClient.campaign(electionName, nextLease,
+            ByteSequence.from("next", StandardCharsets.UTF_8)).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+        assertThat(next.getLeader().getLease()).isEqualTo(nextLease);
+
+        electionClient.resign(next.getLeader()).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+        leaseClient.revoke(leaderLease).get();
+        leaseClient.revoke(waiterLease).get();
+        leaseClient.revoke(nextLease).get();
     }
 
     @Test

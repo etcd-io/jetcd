@@ -35,6 +35,12 @@ public interface Election extends CloseableClient {
      * to issue new values on the election, transactionally guard API requests on
      * leadership still being held, and resign from the election.
      *
+     * <p>
+     * The returned future can be cancelled while the caller is still waiting.
+     * Cancellation aborts the campaign RPC so an abandoned candidate does not
+     * stay in the election. A timed {@link CompletableFuture#get(long, java.util.concurrent.TimeUnit)}
+     * leaves the wait running; callers that stop waiting should cancel the future.
+     *
      * @param  electionName election name
      * @param  leaseId      lease identifier
      * @param  proposal     proposal

@@ -17,6 +17,7 @@
 package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Election;
@@ -34,7 +35,9 @@ import io.etcd.jetcd.election.ProclaimResponse;
 import io.etcd.jetcd.election.ResignResponse;
 import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Util;
+import io.grpc.Context;
 import io.grpc.StatusRuntimeException;
+import io.vertx.core.Future;
 
 import com.google.protobuf.ByteString;
 
@@ -74,6 +77,7 @@ final class ElectionImpl extends Impl implements Election {
     }
 
     @Override
+    @SuppressWarnings("FutureReturnValueIgnored")
     public CompletableFuture<CampaignResponse> campaign(ByteSequence electionName, long leaseId, ByteSequence proposal) {
         requireNonNull(electionName, "election name should not be null");
         requireNonNull(proposal, "proposal should not be null");
@@ -84,11 +88,45 @@ final class ElectionImpl extends Impl implements Election {
             .setLease(leaseId)
             .build();
 
-        return wrapConvertException(
-            execute(
-                () -> stubWithLeader().campaign(request),
-                CampaignResponse::new,
-                Errors::isRetryableForNoSafeRedoOp));
+        // The Vert.x future cannot cancel the RPC. Bind the call to a gRPC
+        // context so CompletableFuture.cancel() stops the wait and lets etcd
+        // drop the candidate key.
+        Context.CancellableContext cancellable = Context.current().withCancellation();
+        CompletableFuture<CampaignResponse> pending = execute(
+            () -> startCampaign(cancellable, request),
+            CampaignResponse::new,
+            Errors::isRetryableForNoSafeRedoOp);
+
+        CompletableFuture<CampaignResponse> result = new CompletableFuture<CampaignResponse>() {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                boolean cancelled = super.cancel(mayInterruptIfRunning);
+                if (cancelled) {
+                    cancellable.cancel(null);
+                    pending.cancel(mayInterruptIfRunning);
+                }
+                return cancelled;
+            }
+        };
+        pending.whenComplete((response, error) -> {
+            if (error != null) {
+                result.completeExceptionally(convertException(error));
+                return;
+            }
+            if (!result.complete(response)) {
+                // The wait was cancelled after etcd granted leadership.
+                resign(response.getLeader());
+            }
+        });
+        return result;
+    }
+
+    private Future<io.etcd.jetcd.api.CampaignResponse> startCampaign(
+        Context.CancellableContext cancellable,
+        CampaignRequest request) {
+        AtomicReference<Future<io.etcd.jetcd.api.CampaignResponse>> started = new AtomicReference<>();
+        cancellable.run(() -> started.set(stubWithLeader().campaign(request)));
+        return started.get();
     }
 
     @Override
