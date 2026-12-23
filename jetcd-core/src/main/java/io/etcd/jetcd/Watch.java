@@ -214,7 +214,9 @@ public interface Watch extends CloseableClient {
         void onError(Throwable throwable);
 
         /**
-         * Invoked on completion.
+         * Invoked when this watcher stops.
+         * This runs if the caller closes the watcher, the watch client is closed,
+         * or the server ends the watch stream.
          */
         void onCompleted();
     }
