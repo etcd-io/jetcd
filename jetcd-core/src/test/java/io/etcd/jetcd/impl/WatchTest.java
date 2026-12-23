@@ -100,6 +100,10 @@ public class WatchTest {
 
     @Test
     public void testInboundLimitAppliesToTheEntireWatchResponse() throws Exception {
+        // Guards the RESOURCE_EXHAUSTED path from #1379: a multi-event watch
+        // response that exceeds maxInboundMessageSize must fail and close the
+        // watcher. Raising the limit is covered by the second client. The
+        // original silent-stop report was not reproduced here.
         ByteSequence prefix = randomByteSequence().concat(bytesOf("/"));
         ByteSequence value = ByteSequence.from(new byte[700]);
         var error = new AtomicReference<Throwable>();

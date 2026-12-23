@@ -190,7 +190,7 @@ final class WatchImpl extends Impl implements Watch {
                             stream.write(WatchRequest.newBuilder().setCreateRequest(builder).build());
                         },
                         this::onNext,
-                        event -> close(),
+                        event -> onStreamCompleted(),
                         this::onError);
             }
         }
@@ -313,6 +313,22 @@ final class WatchImpl extends Impl implements Watch {
             } else if (response.getEventsCount() > 0) {
                 listener.onNext(new io.etcd.jetcd.watch.WatchResponse(response, namespace));
                 revision = response.getEvents(response.getEventsCount() - 1).getKv().getModRevision() + 1;
+            }
+        }
+
+        private void onStreamCompleted() {
+            // The server already ended this stream, so close the watcher without
+            // cancelling the RPC or scheduling another create.
+            boolean notify;
+            synchronized (WatchImpl.this.lock) {
+                notify = closed.compareAndSet(false, true);
+                if (notify) {
+                    id = -1;
+                    watchers.remove(this);
+                }
+            }
+            if (notify) {
+                listener.onCompleted();
             }
         }
 

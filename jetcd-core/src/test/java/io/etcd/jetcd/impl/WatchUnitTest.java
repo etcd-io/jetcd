@@ -62,6 +62,7 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 @Timeout(value = 30)
@@ -238,9 +239,19 @@ public class WatchUnitTest {
             completions::incrementAndGet);
 
         try (Watch.Watcher watcher = watchClient.watch(KEY, listener)) {
+            verify(this.requestStreamObserverMock, timeout(1000).times(1)).onNext(argThat(hasCreateKey(KEY)));
             responseObserverRef.get().onCompleted();
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(completions).hasValue(1));
             assertThat(watcher.isClosed()).isTrue();
+
+            // Completion is terminal: wait past the 500 ms resume delay and confirm
+            // the watcher is not recreated and no later callback is delivered.
+            await().during(800, TimeUnit.MILLISECONDS).untilAsserted(() -> {
+                assertThat(completions).hasValue(1);
+                assertThat(failure).hasValue(null);
+                assertThat(watcher.isClosed()).isTrue();
+            });
+            verify(this.requestStreamObserverMock, times(1)).onNext(argThat(hasCreateKey(KEY)));
         }
         assertThat(completions).hasValue(1);
         assertThat(failure).hasValue(null);
