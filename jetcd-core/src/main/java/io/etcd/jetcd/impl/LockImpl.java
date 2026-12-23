@@ -17,6 +17,7 @@
 package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Lock;
@@ -27,6 +28,8 @@ import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.lock.UnlockResponse;
 import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Util;
+import io.grpc.Context;
+import io.vertx.core.Future;
 
 import static java.util.Objects.requireNonNull;
 
@@ -58,6 +61,7 @@ final class LockImpl extends Impl implements Lock {
     }
 
     @Override
+    @SuppressWarnings("FutureReturnValueIgnored")
     public CompletableFuture<LockResponse> lock(ByteSequence name, long leaseId) {
         requireNonNull(name);
 
@@ -66,10 +70,42 @@ final class LockImpl extends Impl implements Lock {
             .setLease(leaseId)
             .build();
 
-        return execute(
-            () -> stubWithLeader().lock(request),
+        // The Vert.x future cannot cancel the RPC. Bind the call to a gRPC
+        // context so CompletableFuture.cancel() stops the wait and lets etcd
+        // drop the waiter key.
+        Context.CancellableContext cancellable = Context.current().withCancellation();
+        CompletableFuture<LockResponse> pending = execute(
+            () -> startLock(cancellable, request),
             response -> new LockResponse(response, namespace),
             Errors::isRetryableForSafeRedoOp);
+
+        CompletableFuture<LockResponse> result = new CompletableFuture<LockResponse>() {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                cancellable.cancel(null);
+                pending.cancel(mayInterruptIfRunning);
+                return super.cancel(mayInterruptIfRunning);
+            }
+        };
+        pending.whenComplete((response, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+                return;
+            }
+            if (!result.complete(response)) {
+                // The wait was cancelled after etcd granted the lock.
+                unlock(response.getKey());
+            }
+        });
+        return result;
+    }
+
+    private Future<io.etcd.jetcd.api.lock.LockResponse> startLock(
+        Context.CancellableContext cancellable,
+        LockRequest request) {
+        AtomicReference<Future<io.etcd.jetcd.api.lock.LockResponse>> started = new AtomicReference<>();
+        cancellable.run(() -> started.set(stubWithLeader().lock(request)));
+        return started.get();
     }
 
     @Override

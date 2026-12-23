@@ -43,6 +43,7 @@ import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @Timeout(value = 2, unit = TimeUnit.MINUTES)
@@ -212,6 +213,38 @@ public class LockTest {
             .isTrue();
 
         locksToRelease.add(ByteSequence.from(namespace2.concat(response3.getKey()).getBytes()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    public void cancelWaitingLockReleasesTheWaiter(boolean useNamespace) throws Exception {
+        initializeLockCLient(useNamespace);
+        LockResponse owner = lockClient.lock(SAMPLE_NAME, grantLease(30)).get(5, TimeUnit.SECONDS);
+        locksToRelease.add(owner.getKey());
+
+        long waiterLease = grantLease(30);
+        ByteSequence waiterKey = SAMPLE_NAME.concat(
+            ByteSequence.from("/" + Long.toHexString(waiterLease), StandardCharsets.UTF_8));
+        CompletableFuture<LockResponse> waiting = lockClient.lock(SAMPLE_NAME, waiterLease);
+
+        try (Client observer = TestUtil.client(cluster).build()) {
+            ByteSequence observedKey = useNamespace
+                ? ByteSequence.from(namespace.concat(waiterKey).getBytes())
+                : waiterKey;
+            await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> observer.getKVClient().get(observedKey).get().getCount() == 1);
+
+            assertThat(waiting.cancel(true)).isTrue();
+            await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> observer.getKVClient().get(observedKey).get().getCount() == 0);
+        }
+
+        lockClient.unlock(owner.getKey()).get(5, TimeUnit.SECONDS);
+        locksToRelease.remove(owner.getKey());
+
+        LockResponse next = lockClient.lock(SAMPLE_NAME, grantLease(30)).get(5, TimeUnit.SECONDS);
+        locksToRelease.add(next.getKey());
+        assertThat(next.getKey()).isNotEqualTo(owner.getKey());
     }
 
     private static long grantLease(long ttl) throws Exception {

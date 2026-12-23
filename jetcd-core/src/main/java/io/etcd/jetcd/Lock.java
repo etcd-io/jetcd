@@ -30,6 +30,12 @@ public interface Lock extends CloseableClient {
     /**
      * Acquire a lock with the given name.
      *
+     * <p>
+     * The returned future can be cancelled while the caller is still waiting.
+     * Cancellation aborts the lock RPC so a later waiter is not blocked by an
+     * abandoned attempt. A timed {@link CompletableFuture#get(long, java.util.concurrent.TimeUnit)}
+     * leaves the wait running; callers that stop waiting should cancel the future.
+     *
      * @param  name
      *                 the identifier for the distributed shared lock to be acquired.
      * @param  leaseId
