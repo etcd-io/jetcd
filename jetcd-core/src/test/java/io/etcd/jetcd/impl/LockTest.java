@@ -20,8 +20,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
@@ -38,9 +40,18 @@ import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.Lock;
+import io.etcd.jetcd.api.lock.LockGrpc;
 import io.etcd.jetcd.lease.LeaseGrantResponse;
 import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.test.EtcdClusterExtension;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
+import io.grpc.ForwardingClientCall;
+import io.grpc.ForwardingClientCallListener;
+import io.grpc.Metadata;
+import io.grpc.MethodDescriptor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -245,6 +256,74 @@ public class LockTest {
         LockResponse next = lockClient.lock(SAMPLE_NAME, grantLease(30)).get(5, TimeUnit.SECONDS);
         locksToRelease.add(next.getKey());
         assertThat(next.getKey()).isNotEqualTo(owner.getKey());
+    }
+
+    @Test
+    public void cancelAfterLockGrantedUnlocksTheGrantedKey() throws Exception {
+        CountDownLatch responseReady = new CountDownLatch(1);
+        CountDownLatch releaseResponse = new CountDownLatch(1);
+        AtomicReference<ByteSequence> grantedKey = new AtomicReference<>();
+
+        ClientInterceptor holdLockResponse = new ClientInterceptor() {
+            @Override
+            public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+                MethodDescriptor<ReqT, RespT> method,
+                CallOptions callOptions,
+                Channel next) {
+                ClientCall<ReqT, RespT> call = next.newCall(method, callOptions);
+                if (!LockGrpc.getLockMethod().getFullMethodName().equals(method.getFullMethodName())) {
+                    return call;
+                }
+                return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(call) {
+                    @Override
+                    public void start(Listener<RespT> responseListener, Metadata headers) {
+                        delegate().start(
+                            new ForwardingClientCallListener.SimpleForwardingClientCallListener<RespT>(responseListener) {
+                                @Override
+                                public void onMessage(RespT message) {
+                                    io.etcd.jetcd.api.lock.LockResponse response = (io.etcd.jetcd.api.lock.LockResponse) message;
+                                    grantedKey.set(ByteSequence.from(response.getKey()));
+                                    responseReady.countDown();
+                                    try {
+                                        releaseResponse.await(5, TimeUnit.SECONDS);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                    super.onMessage(message);
+                                }
+                            },
+                            headers);
+                    }
+                };
+            }
+        };
+
+        try (Client client = TestUtil.client(cluster).interceptor(holdLockResponse).build()) {
+            Lock interceptedLock = client.getLockClient();
+            long lease = grantLease(30);
+            CompletableFuture<LockResponse> waiting = interceptedLock.lock(SAMPLE_NAME, lease);
+
+            try {
+                assertThat(responseReady.await(5, TimeUnit.SECONDS)).isTrue();
+                ByteSequence key = grantedKey.get();
+                try (Client observer = TestUtil.client(cluster).build()) {
+                    await().atMost(5, TimeUnit.SECONDS)
+                        .until(() -> observer.getKVClient().get(key).get().getCount() == 1);
+
+                    assertThat(waiting.cancel(true)).isTrue();
+                }
+
+                // Let the already granted response reach the cancelled future: the granted key must be unlocked.
+                releaseResponse.countDown();
+
+                try (Client observer = TestUtil.client(cluster).build()) {
+                    await().atMost(5, TimeUnit.SECONDS)
+                        .until(() -> observer.getKVClient().get(key).get().getCount() == 0);
+                }
+            } finally {
+                releaseResponse.countDown();
+            }
+        }
     }
 
     private static long grantLease(long ttl) throws Exception {
