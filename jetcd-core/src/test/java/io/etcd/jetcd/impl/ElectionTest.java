@@ -29,9 +29,18 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import io.etcd.jetcd.*;
+import io.etcd.jetcd.api.ElectionGrpc;
 import io.etcd.jetcd.election.*;
 import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
+import io.grpc.ForwardingClientCall;
+import io.grpc.ForwardingClientCallListener;
+import io.grpc.Metadata;
+import io.grpc.MethodDescriptor;
 
 import static io.etcd.jetcd.impl.TestUtil.randomByteSequence;
 import static io.etcd.jetcd.impl.TestUtil.randomString;
@@ -90,6 +99,69 @@ public class ElectionTest {
         leaseClient.revoke(leaderLease).get();
         leaseClient.revoke(waiterLease).get();
         leaseClient.revoke(nextLease).get();
+    }
+
+    @Test
+    public void cancelAfterCampaignGrantedResignsTheLeaderKey() throws Exception {
+        CountDownLatch responseReady = new CountDownLatch(1);
+        CountDownLatch releaseResponse = new CountDownLatch(1);
+
+        ClientInterceptor holdCampaignResponse = new ClientInterceptor() {
+            @Override
+            public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+                MethodDescriptor<ReqT, RespT> method,
+                CallOptions callOptions,
+                Channel next) {
+                ClientCall<ReqT, RespT> call = next.newCall(method, callOptions);
+                if (!ElectionGrpc.getCampaignMethod().getFullMethodName().equals(method.getFullMethodName())) {
+                    return call;
+                }
+                return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(call) {
+                    @Override
+                    public void start(Listener<RespT> responseListener, Metadata headers) {
+                        delegate().start(
+                            new ForwardingClientCallListener.SimpleForwardingClientCallListener<RespT>(responseListener) {
+                                @Override
+                                public void onMessage(RespT message) {
+                                    responseReady.countDown();
+                                    try {
+                                        releaseResponse.await(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                    super.onMessage(message);
+                                }
+                            },
+                            headers);
+                    }
+                };
+            }
+        };
+
+        ByteSequence electionName = ByteSequence.from(randomString(), StandardCharsets.UTF_8);
+        GetOption prefix = GetOption.builder().isPrefix(true).build();
+        long lease = leaseClient.grant(30).get().getID();
+
+        try (Client client = TestUtil.client(cluster).interceptor(holdCampaignResponse).build()) {
+            CompletableFuture<CampaignResponse> waiting = client.getElectionClient()
+                .campaign(electionName, lease, ByteSequence.from("waiter", StandardCharsets.UTF_8));
+            try {
+                assertThat(responseReady.await(OPERATION_TIMEOUT, TimeUnit.SECONDS)).isTrue();
+                await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
+                    .until(() -> kvClient.get(electionName, prefix).get().getCount() == 1);
+
+                assertThat(waiting.cancel(true)).isTrue();
+
+                // Let the already granted response reach the cancelled future: the leader key must be resigned.
+                releaseResponse.countDown();
+
+                await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
+                    .until(() -> kvClient.get(electionName, prefix).get().getCount() == 0);
+            } finally {
+                releaseResponse.countDown();
+                leaseClient.revoke(lease).get();
+            }
+        }
     }
 
     @Test

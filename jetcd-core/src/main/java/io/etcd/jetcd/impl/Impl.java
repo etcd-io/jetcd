@@ -1,6 +1,7 @@
 package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -10,6 +11,7 @@ import org.slf4j.LoggerFactory;
 
 import io.etcd.jetcd.common.exception.EtcdExceptionFactory;
 import io.etcd.jetcd.support.Errors;
+import io.grpc.Context;
 import io.grpc.Status;
 import io.vertx.core.Future;
 
@@ -116,6 +118,65 @@ abstract class Impl {
             .with(connectionManager.getExecutorService())
             .getStageAsync(() -> supplier.get().toCompletionStage())
             .thenApply(resultConvert);
+    }
+
+    /**
+     * Execute the task bound to a gRPC cancellable context so that cancelling the returned future aborts the RPC.
+     *
+     * @param  supplier           a function that starts a new RPC with the given cancellable context.
+     * @param  resultConvert      a function that converts Type S to Type T.
+     * @param  doRetry            a predicate to determine if a failure has to be retried.
+     * @param  exceptionConverter a function that maps failures to the exposed exception type.
+     * @param  onLateResult       invoked with the result if the RPC completes after the future has been cancelled.
+     * @param  <S>                Source type.
+     * @param  <T>                Converted Type.
+     * @return                    a {@link CompletableFuture} that aborts the RPC when cancelled.
+     */
+    @SuppressWarnings("FutureReturnValueIgnored")
+    protected <S, T> CompletableFuture<T> executeCancellable(
+        Function<Context.CancellableContext, Future<S>> supplier,
+        Function<S, T> resultConvert,
+        Predicate<Status> doRetry,
+        Function<Throwable, Throwable> exceptionConverter,
+        Consumer<T> onLateResult) {
+
+        Context.CancellableContext cancellable = Context.current().withCancellation();
+        CompletableFuture<T> pending = execute(
+            () -> {
+                if (cancellable.isCancelled()) {
+                    return Future.failedFuture(
+                        Status.CANCELLED.withDescription("cancelled before the call started").asRuntimeException());
+                }
+                return supplier.apply(cancellable);
+            },
+            resultConvert,
+            doRetry);
+
+        CompletableFuture<T> result = new CompletableFuture<T>() {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                boolean cancelled = super.cancel(mayInterruptIfRunning);
+                if (cancelled) {
+                    // Abort the RPC so etcd releases a waiter that has not been granted the lock yet.
+                    cancellable.cancel(null);
+                }
+                return cancelled;
+            }
+        };
+
+        pending.whenComplete((response, error) -> {
+            try {
+                if (error != null) {
+                    result.completeExceptionally(exceptionConverter.apply(error));
+                } else if (!result.complete(response)) {
+                    // The wait was cancelled after etcd granted the lock or leadership.
+                    onLateResult.accept(response);
+                }
+            } finally {
+                cancellable.close();
+            }
+        });
+        return result;
     }
 
     protected <S> RetryPolicy<S> retryPolicy(Predicate<Status> doRetry) {
