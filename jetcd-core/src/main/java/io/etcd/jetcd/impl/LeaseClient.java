@@ -26,7 +26,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
@@ -42,7 +41,6 @@ import io.etcd.jetcd.lease.LeaseTimeToLiveResponse;
 import io.etcd.jetcd.options.LeaseOption;
 import io.etcd.jetcd.support.CloseableClient;
 import io.vertx.core.Context;
-import io.vertx.core.streams.ReadStream;
 import io.vertx.core.streams.WriteStream;
 
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newClosedLeaseClientException;
@@ -61,6 +59,7 @@ final class LeaseClient extends AbstractClient implements Lease {
 
     private final io.etcd.jetcd.api.LeaseGrpcClient client;
     private final KeepAlive keepAlive;
+    private final ManualKeepAlive manual;
 
     LeaseClient(GrpcService grpcService) {
         super(grpcService);
@@ -69,6 +68,7 @@ final class LeaseClient extends AbstractClient implements Lease {
             grpcService.getAuthenticatedGrpcClient(),
             grpcService.getServiceResolver().getTarget());
         this.keepAlive = new KeepAlive();
+        this.manual = new ManualKeepAlive(grpcService, createRetryPolicy(true));
     }
 
     @Override
@@ -135,77 +135,12 @@ final class LeaseClient extends AbstractClient implements Lease {
 
     @Override
     public CompletableFuture<LeaseKeepAliveResponse> keepAliveOnce(long leaseId) {
-        final AtomicReference<WriteStream<io.etcd.jetcd.api.LeaseKeepAliveRequest>> writeStreamRef = new AtomicReference<>();
-        final CompletableFuture<LeaseKeepAliveResponse> future = new CompletableFuture<>();
-        final io.etcd.jetcd.api.LeaseKeepAliveRequest req = io.etcd.jetcd.api.LeaseKeepAliveRequest.newBuilder().setID(leaseId)
-            .build();
-
-        client.leaseKeepAlive((writeStream, err) -> {
-            if (err != null) {
-                future.completeExceptionally(err);
-            } else {
-                writeStreamRef.set(writeStream);
-                writeStream.write(req);
-            }
-        }).onComplete(ar -> {
-            if (ar.failed()) {
-                future.completeExceptionally(ar.cause());
-                cleanupKeepAliveOnce(null, writeStreamRef.getAndSet(null));
-            } else {
-                ReadStream<io.etcd.jetcd.api.LeaseKeepAliveResponse> readStream = ar.result();
-                readStream.pause();
-
-                readStream.endHandler(ignored -> {
-                    try {
-                        future.completeExceptionally(
-                            newEtcdException(ErrorCode.UNAVAILABLE, "keep alive stream ended without a response"));
-                    } finally {
-                        cleanupKeepAliveOnce(readStream, writeStreamRef.getAndSet(null));
-                    }
-                });
-                readStream.exceptionHandler(t -> {
-                    try {
-                        future.completeExceptionally(t);
-                    } finally {
-                        cleanupKeepAliveOnce(readStream, writeStreamRef.getAndSet(null));
-                    }
-                });
-                readStream.handler(r -> {
-                    try {
-                        if (r.getTTL() != 0) {
-                            future.complete(new LeaseKeepAliveResponse(r));
-                        } else {
-                            future.completeExceptionally(
-                                newEtcdException(ErrorCode.NOT_FOUND, "etcdserver: requested lease not found"));
-                        }
-                    } finally {
-                        cleanupKeepAliveOnce(readStream, writeStreamRef.getAndSet(null));
-                    }
-                });
-                readStream.resume();
-            }
-        });
-
-        return future;
-    }
-
-    private void cleanupKeepAliveOnce(
-        ReadStream<io.etcd.jetcd.api.LeaseKeepAliveResponse> readStream,
-        WriteStream<io.etcd.jetcd.api.LeaseKeepAliveRequest> writeStream) {
-
-        if (readStream != null) {
-            readStream.handler(null);
-            readStream.exceptionHandler(null);
-            readStream.endHandler(null);
-        }
-
-        if (writeStream != null) {
-            writeStream.end();
-        }
+        return manual.renew(leaseId);
     }
 
     @Override
     public void close() {
+        manual.close();
         CompletableFuture<Void> notifications = keepAlive.close();
         // A listener may close the lease client from its own callback.
         if (Context.isOnVertxThread()) {

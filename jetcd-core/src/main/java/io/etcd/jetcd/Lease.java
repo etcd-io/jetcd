@@ -64,7 +64,12 @@ public interface Lease extends CloseableClient {
     CompletableFuture<LeaseRevokeResponse> revoke(long leaseId);
 
     /**
-     * keep alive one lease only once.
+     * Request one renewal on a shared stream without scheduling periodic heartbeats.
+     * Transport failures follow the client retry policy. A clean end without a reply
+     * fails pending calls with UNAVAILABLE. The next call opens a new stream.
+     * A timed get only bounds the wait. Cancel the future to stop unsent work and
+     * retries. An already sent renewal may still take effect. Closing the client
+     * stops renewals without revoking leases.
      *
      * @param  leaseId id of lease to keep alive once
      * @return         The keep alive response

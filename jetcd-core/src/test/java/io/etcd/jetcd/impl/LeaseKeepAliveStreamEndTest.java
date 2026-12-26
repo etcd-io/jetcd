@@ -45,6 +45,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
 import io.vertx.grpc.common.GrpcMessageDecoder;
 import io.vertx.grpc.common.GrpcMessageEncoder;
+import io.vertx.grpc.common.GrpcStatus;
 import io.vertx.grpc.common.ServiceMethod;
 import io.vertx.grpc.server.GrpcServer;
 import io.vertx.grpc.server.GrpcServerRequest;
@@ -105,6 +106,49 @@ class LeaseKeepAliveStreamEndTest {
     }
 
     @Test
+    void manualRenewalsShareAStreamAndReserveCancelledSlots() throws Exception {
+        var seen = new CompletableFuture<Void>();
+        var requests = new AtomicInteger();
+        Lease lease = startServer(new VertxOptions(), stream -> {
+            streamsOpened.incrementAndGet();
+            stream.handler(message -> {
+                switch (requests.incrementAndGet()) {
+                    case 1 -> seen.complete(null);
+                    case 2 -> stream.response().write(heartbeat(message.getID(), 1, 21));
+                    case 3 -> stream.response().write(heartbeat(message.getID(), 2, 22))
+                        .compose(ignored -> stream.response().write(heartbeat(message.getID(), 3, 23)));
+                    default -> stream.response().end();
+                }
+            });
+        });
+        var cancelled = lease.keepAliveOnce(1);
+        seen.get(5, TimeUnit.SECONDS);
+        assertThat(cancelled.cancel(false)).isTrue();
+        assertThat(lease.keepAliveOnce(2).get(5, TimeUnit.SECONDS).getTTL()).isEqualTo(21);
+        assertThat(lease.keepAliveOnce(1).get(5, TimeUnit.SECONDS).getTTL()).isEqualTo(23);
+        assertThat(streamsOpened).hasValue(1);
+        lease.close();
+        assertThatThrownBy(() -> lease.keepAliveOnce(1).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(ClosedClientException.class);
+    }
+
+    @Test
+    void retriesUnavailableManualRenewalOnANewStream() throws Exception {
+        Lease lease = startServer(new VertxOptions(), stream -> {
+            int number = streamsOpened.incrementAndGet();
+            stream.handler(message -> {
+                if (number == 1) {
+                    stream.response().status(GrpcStatus.UNAVAILABLE).end();
+                } else {
+                    stream.response().write(heartbeat(message.getID(), 1, 3));
+                }
+            });
+        });
+        assertThat(lease.keepAliveOnce(1).get(5, TimeUnit.SECONDS).getTTL()).isEqualTo(3);
+        assertThat(streamsOpened).hasValue(2);
+    }
+
+    @Test
     void keepAliveOnceFailsWhenTheStreamEndsWithoutAReply() throws Exception {
         Lease lease = startServer(false);
 
@@ -112,6 +156,7 @@ class LeaseKeepAliveStreamEndTest {
             .cause()
             .isInstanceOfSatisfying(EtcdException.class,
                 error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.UNAVAILABLE));
+        assertThat(lease.keepAliveOnce(2).get(5, TimeUnit.SECONDS).getID()).isEqualTo(2);
     }
 
     @Test
