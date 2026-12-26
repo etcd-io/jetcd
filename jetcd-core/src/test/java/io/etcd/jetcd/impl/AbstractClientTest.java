@@ -201,7 +201,7 @@ class AbstractClientTest {
                 attempts.incrementAndGet();
                 return Future.fromCompletionStage(operation).compose(ignored -> createFailedFuture(GrpcStatus.UNAVAILABLE));
             }, io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), true, Function.identity(),
-            ignored -> CompletableFuture.completedFuture(null));
+            ignored -> CompletableFuture.completedFuture(null), null);
 
         operation.complete(result);
         assertThat(cancelled.get(5, TimeUnit.SECONDS)).isTrue();
@@ -236,7 +236,7 @@ class AbstractClientTest {
             }, false, Function.identity(), value -> {
                 released.complete(value);
                 return CompletableFuture.completedFuture(null);
-            });
+            }, null);
         pending.complete(result);
         assertThat(released.get(5, TimeUnit.SECONDS)).isEqualTo(key);
         assertThat(result).isCancelled();
@@ -260,7 +260,7 @@ class AbstractClientTest {
                     return new AuthenticatedRequest<>(rpc, null);
                 });
             }), io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), true, Function.identity(),
-            ignored -> CompletableFuture.completedFuture(null));
+            ignored -> CompletableFuture.completedFuture(null), null);
 
         try {
             requestCreated.get(5, TimeUnit.SECONDS);

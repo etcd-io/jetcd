@@ -42,6 +42,7 @@ import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.Lock;
 import io.etcd.jetcd.common.exception.LockAlreadyHeldException;
 import io.etcd.jetcd.options.GetOption;
+import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -234,6 +235,38 @@ public class LockTest {
         locksToRelease.add(acquired.getKey());
         assertThat(lockClient.tryLock(lockName, second).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKey())
             .isEqualTo(acquired.getKey());
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    void cleanupPreservesAChangedWaiterOrNewOwner(boolean changeWaiter) throws Exception {
+        initializeLockClient(true);
+        var kv = client.getKVClient();
+        var ownerLease = grantLease(LONG_LEASE_TTL);
+        var waiterLease = grantLease(LONG_LEASE_TTL);
+        var ownerKey = lockClient.lock(lockName, ownerLease).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKey();
+        locksToRelease.add(ownerKey);
+        var waiterKey = lockName.concat(ByteSequence.NAMESPACE_DELIMITER)
+            .concat(TestUtil.bytesOf(Long.toHexString(waiterLease)));
+        var option = PutOption.builder().withLeaseId(waiterLease).build();
+        kv.put(waiterKey, ByteSequence.EMPTY, option).get(RPC_TIMEOUT, TimeUnit.SECONDS);
+        locksToRelease.add(waiterKey);
+        var owner = kv.get(ownerKey).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKvs().getFirst();
+        var waiter = kv.get(waiterKey).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKvs().getFirst();
+        assertThat(WaiterCleanup.remove(kv, lockName, ownerLease, ByteSequence.EMPTY)
+            .get(RPC_TIMEOUT, TimeUnit.SECONDS)).isFalse();
+        assertThat(WaiterCleanup.remove(kv, lockName, waiterLease, TestUtil.bytesOf("other proposal"))
+            .get(RPC_TIMEOUT, TimeUnit.SECONDS)).isFalse();
+        if (changeWaiter) {
+            kv.put(waiterKey, ByteSequence.EMPTY, option).get(RPC_TIMEOUT, TimeUnit.SECONDS);
+        } else {
+            lockClient.unlock(ownerKey).get(RPC_TIMEOUT, TimeUnit.SECONDS);
+            locksToRelease.remove(ownerKey);
+        }
+        assertThat(WaiterCleanup.deleteIfStillQueued(kv, owner, waiter).get(RPC_TIMEOUT, TimeUnit.SECONDS)).isFalse();
+        assertThat(WaiterCleanup.remove(kv, lockName, waiterLease, ByteSequence.EMPTY)
+            .get(RPC_TIMEOUT, TimeUnit.SECONDS)).isFalse();
+        assertThat(kv.get(waiterKey).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKvs()).hasSize(1);
     }
 
     @Test

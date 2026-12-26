@@ -55,7 +55,8 @@ final class LockClient extends AbstractClient implements Lock {
             responseFactory::newLockResponse,
             false,
             AbstractClient::originalFailure,
-            response -> unlock(response.getKey()));
+            response -> unlock(response.getKey()),
+            () -> WaiterCleanup.cancel(grpc(), name, leaseId, ByteSequence.EMPTY));
     }
 
     @Override

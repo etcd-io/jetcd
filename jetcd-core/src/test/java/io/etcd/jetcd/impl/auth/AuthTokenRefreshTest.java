@@ -6,9 +6,12 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
@@ -18,7 +21,10 @@ import io.etcd.jetcd.auth.Permission;
 import io.etcd.jetcd.common.vertx.Ssl;
 import io.etcd.jetcd.impl.TestUtil;
 import io.etcd.jetcd.kv.GetResponse;
+import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
+
+import static org.awaitility.Awaitility.await;
 
 @Timeout(value = 30)
 public class AuthTokenRefreshTest {
@@ -40,8 +46,6 @@ public class AuthTokenRefreshTest {
 
     @Test
     public void testTokenIsRefreshedWhenRevisionsIsOld() throws Exception {
-        setUpEnvironment();
-
         try (Client authClient = createAuthClient()) {
             KV kvClient = authClient.getKVClient();
             kvClient.put(key, TestUtil.randomByteSequence()).get(5, TimeUnit.SECONDS);
@@ -60,8 +64,43 @@ public class AuthTokenRefreshTest {
         }
     }
 
-    private void setUpEnvironment() throws Exception {
-        final File caFile = new File(Objects.requireNonNull(getClass().getResource("/ssl/cert/ca.pem")).toURI());
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void removesCancelledAuthenticatedWaiter(boolean election) throws Exception {
+        try (Client client = createAuthClient()) {
+            var name = TestUtil.randomByteSequence();
+            var prefix = name.concat(ByteSequence.NAMESPACE_DELIMITER);
+            var range = GetOption.builder().isPrefix(true).build();
+            var leases = client.getLeaseClient();
+            long owner = leases.grant(60).get(5, TimeUnit.SECONDS).getID();
+            long waiter = leases.grant(60).get(5, TimeUnit.SECONDS).getID();
+            try {
+                var kv = client.getKVClient();
+                if (election) {
+                    client.getElectionClient().campaign(name, owner, key).get(5, TimeUnit.SECONDS);
+                } else {
+                    client.getLockClient().lock(name, owner).get(5, TimeUnit.SECONDS);
+                }
+                var queued = election ? client.getElectionClient().campaign(name, waiter, keyEnd)
+                    : client.getLockClient().lock(name, waiter);
+                await().atMost(5, TimeUnit.SECONDS).until(() -> kv.get(prefix, range).get().getKvs().size() == 2);
+                Assertions.assertTrue(queued.cancel(false));
+                await().atMost(5, TimeUnit.SECONDS).until(() -> {
+                    var keys = kv.get(prefix, range).get().getKvs();
+                    return keys.size() == 1 && keys.getFirst().getLease() == owner;
+                });
+                Assertions.assertTrue(leases.keepAliveOnce(waiter).get(5, TimeUnit.SECONDS).getTTL() > 0);
+            } finally {
+                leases.revoke(waiter).get(5, TimeUnit.SECONDS);
+                leases.revoke(owner).get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @BeforeAll
+    static void setUpEnvironment() throws Exception {
+        final File caFile = new File(
+            Objects.requireNonNull(AuthTokenRefreshTest.class.getResource("/ssl/cert/ca.pem")).toURI());
 
         Client client = TestUtil.client(cluster)
             .httpClientOptions(Ssl.withTrustManager(caFile)
@@ -81,7 +120,8 @@ public class AuthTokenRefreshTest {
     }
 
     private Client createAuthClient() throws Exception {
-        final File caFile = new File(Objects.requireNonNull(getClass().getResource("/ssl/cert/ca.pem")).toURI());
+        final File caFile = new File(
+            Objects.requireNonNull(AuthTokenRefreshTest.class.getResource("/ssl/cert/ca.pem")).toURI());
 
         return TestUtil.client(cluster)
             .user(SecureByteSequence.from(user.getBytes()))

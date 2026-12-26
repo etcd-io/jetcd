@@ -78,7 +78,8 @@ final class ElectionClient extends AbstractClient implements Election {
             responseFactory::newCampaignResponse,
             false,
             ElectionClient::convertException,
-            response -> resign(response.getLeader()));
+            response -> resign(response.getLeader()),
+            () -> WaiterCleanup.cancel(grpc(), electionName, leaseId, proposal));
     }
 
     @Override

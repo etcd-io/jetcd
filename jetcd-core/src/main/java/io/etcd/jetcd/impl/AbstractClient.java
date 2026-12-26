@@ -191,10 +191,11 @@ abstract class AbstractClient {
         Function<Resp, T> resultConvert,
         boolean retryTransportFailures,
         Function<Throwable, Throwable> exceptionConvert,
-        Function<T, CompletableFuture<?>> release) {
+        Function<T, CompletableFuture<?>> release,
+        Runnable cleanup) {
 
         return executeCancellable(requestSupplier, request, resultConvert, retryTransportFailures, exceptionConvert, release,
-            null);
+            cleanup, null);
     }
 
     protected <Req, Resp, T> CompletableFuture<T> executeWithDeadline(
@@ -215,7 +216,7 @@ abstract class AbstractClient {
             return CompletableFuture.failedFuture(error);
         }
         return executeCancellable(() -> grpcService.auth().request(method), request, resultConvert, retryTransportFailures,
-            AbstractClient::convertDeadlineFailure, null, deadline);
+            AbstractClient::convertDeadlineFailure, null, null, deadline);
     }
 
     private <Req, Resp, T> CompletableFuture<T> executeCancellable(
@@ -225,6 +226,7 @@ abstract class AbstractClient {
         boolean retryTransportFailures,
         Function<Throwable, Throwable> exceptionConvert,
         Function<T, CompletableFuture<?>> release,
+        Runnable cleanup,
         Timer deadline) {
 
         var result = new CompletableFuture<T>();
@@ -255,7 +257,15 @@ abstract class AbstractClient {
                     rpc.timeout(remaining, TimeUnit.NANOSECONDS);
                 }
                 // Observe the response before Failsafe can discard a cancelled attempt.
-                return send(authenticated, request).<Void> map(response -> {
+                var reply = send(authenticated, request);
+                if (cleanup != null && grpcService.auth().requiresAuth()) {
+                    reply.onFailure(error -> {
+                        if (attempt.isCancelled()) {
+                            cleanup.run();
+                        }
+                    });
+                }
+                return reply.<Void> map(response -> {
                     responseReceived.set(true);
                     T value = resultConvert.apply(response);
                     if (hasExpired(deadline)) {

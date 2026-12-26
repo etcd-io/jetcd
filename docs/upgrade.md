@@ -80,6 +80,11 @@ RPC when the timeout fires. If a late grant
 is received, jetcd attempts to unlock or resign. If the reply is lost, the
 lease still controls ownership.
 
+Use a separate lease for each independent acquisition. With password authentication,
+jetcd also tries to remove an abandoned waiter using the caller's credentials.
+This requires read access to the queue and delete access to the waiter key.
+Cleanup leaves the lease intact and skips keys that may have become owners.
+
 Use `observeWithCancel(name, listener)` to close an individual observation.
 Closing the handle or the client completes the listener normally.
 
