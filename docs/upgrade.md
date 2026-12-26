@@ -125,4 +125,6 @@ Election calls report `NoLeaderException` or `NotLeaderException` for the corres
 
 Test clusters now keep etcd data inside each container by default. For tests that
 need a host data directory, opt in with `Etcd.builder().withMountedDataDirectory(true)` or
-`EtcdClusterExtension.builder().withMountDirectory(true)`.
+`EtcdClusterExtension.builder().withMountDirectory(true)`. Standalone
+`EtcdContainer` instances use the same default. Call
+`withShouldMountDataDirectory(true)` before `start()` to mount a host directory.

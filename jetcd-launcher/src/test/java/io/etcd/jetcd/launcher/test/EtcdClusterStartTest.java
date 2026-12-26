@@ -43,6 +43,16 @@ public class EtcdClusterStartTest {
     }
 
     @Test
+    public void testStandaloneContainerDefaultsToNoDataDirectoryMount() {
+        var image = System.getenv().getOrDefault("ETCD_IMAGE", Etcd.CONTAINER_IMAGE);
+        try (var network = Network.newNetwork();
+            var container = new EtcdContainer(image, "standalone", List.of()).withNetwork(network)) {
+            container.start();
+            assertFalse(container.hasDataDirectoryMounted());
+        }
+    }
+
+    @Test
     public void testStartEtcdWithAdditionalArguments() throws Exception {
         try (EtcdCluster etcd = clusterBuilder().withClusterName(getClass().getSimpleName())
             .withAdditionalArgs("--max-txn-ops", "1024").build()) {
