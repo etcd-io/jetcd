@@ -23,7 +23,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
@@ -40,7 +42,6 @@ import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.Lock;
-import io.etcd.jetcd.api.lock.LockGrpc;
 import io.etcd.jetcd.lease.LeaseGrantResponse;
 import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.test.EtcdClusterExtension;
@@ -53,7 +54,9 @@ import io.grpc.ForwardingClientCallListener;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 
+import static io.etcd.jetcd.api.lock.LockGrpc.getLockMethod;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -173,6 +176,114 @@ public class LockTest {
             .isTrue();
     }
 
+    @ParameterizedTest
+    @MethodSource("parameters")
+    public void cancelWaitingLockReleasesTheWaiter(boolean useNamespace) throws Exception {
+        assertWaiterRemoved(useNamespace, waiting -> {
+            assertThrows(TimeoutException.class, () -> waiting.get(0, TimeUnit.SECONDS));
+            assertThat(waiting.cancel(true)).isTrue();
+        });
+    }
+
+    @Test
+    public void orTimeoutReleasesTheWaiter() throws Exception {
+        assertWaiterRemoved(false, waiting -> assertThatThrownBy(
+            () -> waiting.orTimeout(0, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(TimeoutException.class));
+    }
+
+    @Test
+    public void completeOnTimeoutReleasesTheWaiter() throws Exception {
+        assertWaiterRemoved(true, waiting -> assertThat(waiting.completeOnTimeout(null, 0, TimeUnit.SECONDS))
+            .succeedsWithin(5, TimeUnit.SECONDS).isNull());
+    }
+
+    private void assertWaiterRemoved(boolean useNamespace, Consumer<CompletableFuture<LockResponse>> stopWaiting)
+        throws Exception {
+        long ownerLease = grantLease(30);
+        long waiterLease = grantLease(30);
+        long nextLease = grantLease(30);
+        try (Client client = TestUtil.client(cluster).namespace(useNamespace ? namespace : ByteSequence.EMPTY).build()) {
+            Lock lock = client.getLockClient();
+            LockResponse owner = lock.lock(SAMPLE_NAME, ownerLease).get(5, TimeUnit.SECONDS);
+            ByteSequence waiterKey = SAMPLE_NAME.concat(TestUtil.bytesOf("/" + Long.toHexString(waiterLease)));
+            CompletableFuture<LockResponse> waiting = lock.lock(SAMPLE_NAME, waiterLease);
+
+            await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> client.getKVClient().get(waiterKey).get().getCount() == 1);
+            stopWaiting.accept(waiting);
+            await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> client.getKVClient().get(waiterKey).get().getCount() == 0);
+
+            lock.unlock(owner.getKey()).get(5, TimeUnit.SECONDS);
+            LockResponse next = lock.lock(SAMPLE_NAME, nextLease).get(5, TimeUnit.SECONDS);
+            assertThat(next.getKey()).isNotEqualTo(owner.getKey());
+        } finally {
+            leaseClient.revoke(ownerLease).get(5, TimeUnit.SECONDS);
+            leaseClient.revoke(waiterLease).get(5, TimeUnit.SECONDS);
+            leaseClient.revoke(nextLease).get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void cancelAfterLockGrantedUnlocksTheGrantedKey() throws Exception {
+        CountDownLatch responseReady = new CountDownLatch(1);
+        CountDownLatch releaseResponse = new CountDownLatch(1);
+        AtomicReference<ByteSequence> grantedKey = new AtomicReference<>();
+
+        ClientInterceptor holdLockResponse = new ClientInterceptor() {
+            @Override
+            public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+                MethodDescriptor<ReqT, RespT> method,
+                CallOptions callOptions,
+                Channel next) {
+                ClientCall<ReqT, RespT> call = next.newCall(method, callOptions);
+                if (!getLockMethod().getFullMethodName().equals(method.getFullMethodName())) {
+                    return call;
+                }
+                return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(call) {
+                    @Override
+                    public void start(Listener<RespT> responseListener, Metadata headers) {
+                        delegate().start(
+                            new ForwardingClientCallListener.SimpleForwardingClientCallListener<RespT>(responseListener) {
+                                @Override
+                                public void onMessage(RespT message) {
+                                    io.etcd.jetcd.api.lock.LockResponse response = (io.etcd.jetcd.api.lock.LockResponse) message;
+                                    grantedKey.set(ByteSequence.from(response.getKey()));
+                                    responseReady.countDown();
+                                    try {
+                                        releaseResponse.await(5, TimeUnit.SECONDS);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                    super.onMessage(message);
+                                }
+                            },
+                            headers);
+                    }
+                };
+            }
+        };
+
+        long lease = grantLease(30);
+        try (Client client = TestUtil.client(cluster).interceptor(holdLockResponse).build();
+            Client observer = TestUtil.client(cluster).build()) {
+            CompletableFuture<LockResponse> waiting = client.getLockClient().lock(SAMPLE_NAME, lease);
+            try {
+                assertThat(responseReady.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(observer.getKVClient().get(grantedKey.get()).get(5, TimeUnit.SECONDS).getCount()).isEqualTo(1);
+                assertThat(waiting.cancel(true)).isTrue();
+            } finally {
+                releaseResponse.countDown();
+            }
+
+            await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> observer.getKVClient().get(grantedKey.get()).get().getCount() == 0);
+        } finally {
+            leaseClient.revoke(lease).get(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test
     public void testLockSegregationByNamespaces() throws Exception {
         initializeLockCLient(false);
@@ -224,106 +335,6 @@ public class LockTest {
             .isTrue();
 
         locksToRelease.add(ByteSequence.from(namespace2.concat(response3.getKey()).getBytes()));
-    }
-
-    @ParameterizedTest
-    @MethodSource("parameters")
-    public void cancelWaitingLockReleasesTheWaiter(boolean useNamespace) throws Exception {
-        initializeLockCLient(useNamespace);
-        LockResponse owner = lockClient.lock(SAMPLE_NAME, grantLease(30)).get(5, TimeUnit.SECONDS);
-        locksToRelease.add(owner.getKey());
-
-        long waiterLease = grantLease(30);
-        ByteSequence waiterKey = SAMPLE_NAME.concat(
-            ByteSequence.from("/" + Long.toHexString(waiterLease), StandardCharsets.UTF_8));
-        CompletableFuture<LockResponse> waiting = lockClient.lock(SAMPLE_NAME, waiterLease);
-
-        try (Client observer = TestUtil.client(cluster).build()) {
-            ByteSequence observedKey = useNamespace
-                ? ByteSequence.from(namespace.concat(waiterKey).getBytes())
-                : waiterKey;
-            await().atMost(5, TimeUnit.SECONDS)
-                .until(() -> observer.getKVClient().get(observedKey).get().getCount() == 1);
-
-            assertThat(waiting.cancel(true)).isTrue();
-            await().atMost(5, TimeUnit.SECONDS)
-                .until(() -> observer.getKVClient().get(observedKey).get().getCount() == 0);
-        }
-
-        lockClient.unlock(owner.getKey()).get(5, TimeUnit.SECONDS);
-        locksToRelease.remove(owner.getKey());
-
-        LockResponse next = lockClient.lock(SAMPLE_NAME, grantLease(30)).get(5, TimeUnit.SECONDS);
-        locksToRelease.add(next.getKey());
-        assertThat(next.getKey()).isNotEqualTo(owner.getKey());
-    }
-
-    @Test
-    public void cancelAfterLockGrantedUnlocksTheGrantedKey() throws Exception {
-        CountDownLatch responseReady = new CountDownLatch(1);
-        CountDownLatch releaseResponse = new CountDownLatch(1);
-        AtomicReference<ByteSequence> grantedKey = new AtomicReference<>();
-
-        ClientInterceptor holdLockResponse = new ClientInterceptor() {
-            @Override
-            public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
-                MethodDescriptor<ReqT, RespT> method,
-                CallOptions callOptions,
-                Channel next) {
-                ClientCall<ReqT, RespT> call = next.newCall(method, callOptions);
-                if (!LockGrpc.getLockMethod().getFullMethodName().equals(method.getFullMethodName())) {
-                    return call;
-                }
-                return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(call) {
-                    @Override
-                    public void start(Listener<RespT> responseListener, Metadata headers) {
-                        delegate().start(
-                            new ForwardingClientCallListener.SimpleForwardingClientCallListener<RespT>(responseListener) {
-                                @Override
-                                public void onMessage(RespT message) {
-                                    io.etcd.jetcd.api.lock.LockResponse response = (io.etcd.jetcd.api.lock.LockResponse) message;
-                                    grantedKey.set(ByteSequence.from(response.getKey()));
-                                    responseReady.countDown();
-                                    try {
-                                        releaseResponse.await(5, TimeUnit.SECONDS);
-                                    } catch (InterruptedException e) {
-                                        Thread.currentThread().interrupt();
-                                    }
-                                    super.onMessage(message);
-                                }
-                            },
-                            headers);
-                    }
-                };
-            }
-        };
-
-        try (Client client = TestUtil.client(cluster).interceptor(holdLockResponse).build()) {
-            Lock interceptedLock = client.getLockClient();
-            long lease = grantLease(30);
-            CompletableFuture<LockResponse> waiting = interceptedLock.lock(SAMPLE_NAME, lease);
-
-            try {
-                assertThat(responseReady.await(5, TimeUnit.SECONDS)).isTrue();
-                ByteSequence key = grantedKey.get();
-                try (Client observer = TestUtil.client(cluster).build()) {
-                    await().atMost(5, TimeUnit.SECONDS)
-                        .until(() -> observer.getKVClient().get(key).get().getCount() == 1);
-
-                    assertThat(waiting.cancel(true)).isTrue();
-                }
-
-                // Let the already granted response reach the cancelled future: the granted key must be unlocked.
-                releaseResponse.countDown();
-
-                try (Client observer = TestUtil.client(cluster).build()) {
-                    await().atMost(5, TimeUnit.SECONDS)
-                        .until(() -> observer.getKVClient().get(key).get().getCount() == 0);
-                }
-            } finally {
-                releaseResponse.countDown();
-            }
-        }
     }
 
     private static long grantLease(long ttl) throws Exception {

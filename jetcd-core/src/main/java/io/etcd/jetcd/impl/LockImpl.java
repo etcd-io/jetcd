@@ -17,7 +17,6 @@
 package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import io.etcd.jetcd.ByteSequence;
@@ -29,8 +28,6 @@ import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.lock.UnlockResponse;
 import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Util;
-import io.grpc.Context;
-import io.vertx.core.Future;
 
 import static java.util.Objects.requireNonNull;
 
@@ -70,23 +67,12 @@ final class LockImpl extends Impl implements Lock {
             .setLease(leaseId)
             .build();
 
-        // The Vert.x future cannot cancel the RPC. Bind the call to a gRPC
-        // context so CompletableFuture.cancel() stops the wait and lets etcd
-        // drop the waiter key.
         return executeCancellable(
-            cancellable -> startLock(cancellable, request),
+            () -> stubWithLeader().lock(request),
             response -> new LockResponse(response, namespace),
             Errors::isRetryableForSafeRedoOp,
             Function.identity(),
             response -> unlockAfterCancellation(response.getKey()));
-    }
-
-    private Future<io.etcd.jetcd.api.lock.LockResponse> startLock(
-        Context.CancellableContext cancellable,
-        LockRequest request) {
-        AtomicReference<Future<io.etcd.jetcd.api.lock.LockResponse>> started = new AtomicReference<>();
-        cancellable.run(() -> started.set(stubWithLeader().lock(request)));
-        return started.get();
     }
 
     @SuppressWarnings("FutureReturnValueIgnored")

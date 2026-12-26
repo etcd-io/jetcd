@@ -121,20 +121,20 @@ abstract class Impl {
     }
 
     /**
-     * Execute the task bound to a gRPC cancellable context so that cancelling the returned future aborts the RPC.
+     * Run each attempt in the same gRPC context and abort the RPC when the caller stops waiting.
      *
-     * @param  supplier           a function that starts a new RPC with the given cancellable context.
+     * @param  supplier           a function that starts a new RPC.
      * @param  resultConvert      a function that converts Type S to Type T.
      * @param  doRetry            a predicate to determine if a failure has to be retried.
      * @param  exceptionConverter a function that maps failures to the exposed exception type.
-     * @param  onLateResult       invoked with the result if the RPC completes after the future has been cancelled.
+     * @param  onLateResult       releases a grant received after the returned future has already completed.
      * @param  <S>                Source type.
      * @param  <T>                Converted Type.
-     * @return                    a {@link CompletableFuture} that aborts the RPC when cancelled.
+     * @return                    a {@link CompletableFuture} that aborts the RPC on cancellation or timeout.
      */
     @SuppressWarnings("FutureReturnValueIgnored")
     protected <S, T> CompletableFuture<T> executeCancellable(
-        Function<Context.CancellableContext, Future<S>> supplier,
+        Supplier<Future<S>> supplier,
         Function<S, T> resultConvert,
         Predicate<Status> doRetry,
         Function<Throwable, Throwable> exceptionConverter,
@@ -147,33 +147,25 @@ abstract class Impl {
                     return Future.failedFuture(
                         Status.CANCELLED.withDescription("cancelled before the call started").asRuntimeException());
                 }
-                return supplier.apply(cancellable);
+                Context previous = cancellable.attach();
+                try {
+                    return supplier.get();
+                } finally {
+                    cancellable.detach(previous);
+                }
             },
             resultConvert,
             doRetry);
 
-        CompletableFuture<T> result = new CompletableFuture<T>() {
-            @Override
-            public boolean cancel(boolean mayInterruptIfRunning) {
-                boolean cancelled = super.cancel(mayInterruptIfRunning);
-                if (cancelled) {
-                    // Abort the RPC so etcd releases a waiter that has not been granted the lock yet.
-                    cancellable.cancel(null);
-                }
-                return cancelled;
-            }
-        };
-
+        // orTimeout and completeOnTimeout complete the future without calling cancel().
+        // Keep the RPC result observable so a grant racing with cancellation can still be released.
+        CompletableFuture<T> result = new CompletableFuture<>();
+        result.whenComplete((response, error) -> cancellable.close());
         pending.whenComplete((response, error) -> {
-            try {
-                if (error != null) {
-                    result.completeExceptionally(exceptionConverter.apply(error));
-                } else if (!result.complete(response)) {
-                    // The wait was cancelled after etcd granted the lock or leadership.
-                    onLateResult.accept(response);
-                }
-            } finally {
-                cancellable.close();
+            if (error != null) {
+                result.completeExceptionally(exceptionConverter.apply(error));
+            } else if (!result.complete(response)) {
+                onLateResult.accept(response);
             }
         });
         return result;
