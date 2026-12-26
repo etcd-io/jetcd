@@ -36,6 +36,7 @@ import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
 import io.etcd.jetcd.Watch;
+import io.etcd.jetcd.common.exception.CompactedException;
 import io.etcd.jetcd.common.exception.ErrorCode;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.options.WatchOption;
@@ -61,6 +62,7 @@ import io.vertx.grpc.server.GrpcServerResponse;
 import com.google.protobuf.ByteString;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Tag("watch")
 @Timeout(30)
@@ -99,6 +101,31 @@ class WatchReconnectRevisionTest {
             acknowledge(resumed, responses, 30);
             deliverEvent(resumed, responses, key, Math.max(12, expectedResumeRevision));
             assertThat(watcher.isClosed()).isFalse();
+        } finally {
+            await(vertx.close());
+        }
+    }
+
+    @Test
+    void canceledCreationFailsReadinessWithoutNotifyingCreation() throws Exception {
+        var vertx = Vertx.vertx();
+        BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
+        BlockingQueue<WatchResponse> responses = new LinkedBlockingQueue<>();
+        var error = new CompletableFuture<Throwable>();
+        var completed = new CompletableFuture<Void>();
+        var option = WatchOption.builder().withRevision(5).withCreateNotify(true).build();
+        try (Client client = startServer(vertx, subscriptions).build()) {
+            var ready = client.getWatchClient().watchAsync(TestUtil.bytesOf("key"), option,
+                Watch.listener(responses::add, error::complete, () -> completed.complete(null)));
+            var subscription = nextSubscription(subscriptions, 5);
+            await(subscription.stream().write(io.etcd.jetcd.api.WatchResponse.newBuilder()
+                .setCreated(true).setCanceled(true).setWatchId(1).setCompactRevision(10).build()));
+
+            assertThatThrownBy(() -> ready.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(CompactedException.class);
+            completed.get(5, TimeUnit.SECONDS);
+            assertThat(error.getNow(null)).isInstanceOfSatisfying(CompactedException.class,
+                e -> assertThat(e.getCompactedRevision()).isEqualTo(10));
+            assertThat(responses).isEmpty();
         } finally {
             await(vertx.close());
         }

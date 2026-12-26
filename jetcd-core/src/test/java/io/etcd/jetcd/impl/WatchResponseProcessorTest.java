@@ -259,13 +259,15 @@ class WatchResponseProcessorTest {
     }
 
     @Test
-    void testProcessNonAuthCancellation() {
-        WatchResponse response = createCanceledResponse("some other reason", 0);
+    void canceledCreationPreservesTheServerReason() {
+        var response = createCreatedResponse(1, 100).toBuilder()
+            .setCanceled(true)
+            .setCancelReason("watch rejected")
+            .build();
 
-        WatchResponseProcessor.Result result = processorWithNotifications.process(response);
-
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Canceled.class);
-        assertThat(result).isNotInstanceOf(WatchResponseProcessor.Result.AuthError.class);
+        assertThat(processorWithNotifications.process(response))
+            .isInstanceOfSatisfying(WatchResponseProcessor.Result.Canceled.class,
+                canceled -> assertThat(canceled.error()).hasMessageContaining("watch rejected"));
     }
 
     @Test

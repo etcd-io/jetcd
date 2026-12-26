@@ -87,21 +87,20 @@ final class WatchResponseProcessor {
      * @return          the processing result
      */
     Result process(io.etcd.jetcd.api.WatchResponse response) {
-        if (response.getCreated()) {
-            if (response.getCanceled() && Errors.isAuthenticationError(response.getCancelReason())) {
+        if (response.getCanceled()) {
+            if (response.getCreated() && Errors.isAuthenticationError(response.getCancelReason())) {
                 return new Result.AuthError();
             }
+            return new Result.Canceled(cancellationError(response));
+        }
 
+        if (response.getCreated()) {
             if (response.getWatchId() == -1) {
                 return new Result.Canceled(
                     EtcdExceptionFactory.newEtcdException(ErrorCode.INTERNAL, "etcd server failed to create watch id"));
             }
 
             return new Result.Created(response.getHeader().getRevision(), createdNotify);
-        }
-
-        if (response.getCanceled()) {
-            return new Result.Canceled(cancellationError(response));
         }
 
         int count = response.getEventsCount();
