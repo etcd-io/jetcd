@@ -28,6 +28,7 @@ import io.etcd.jetcd.common.exception.Exceptions;
 import io.etcd.jetcd.grpc.GrpcService;
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.support.Errors;
+import io.etcd.jetcd.watch.RetryContext;
 import io.etcd.jetcd.watch.WatchResponse;
 import io.etcd.jetcd.watch.WatchState;
 import io.vertx.core.Context;
@@ -152,8 +153,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler, Watch
         var scheduled = ownerContext.thenAccept(owner -> owner.runOnContext(ignored -> {
             if (context == null) {
                 context = owner;
-                reconnectionManager = new WatchReconnectionManager(
-                    context, option, retry -> notifyListener(() -> listener.onRetry(retry)), stateMachine);
+                reconnectionManager = new WatchReconnectionManager(context, option, this::onRetry);
             }
             action.run();
         }));
@@ -212,6 +212,12 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler, Watch
         }
         // Count the original failure so the first replacement also observes the backoff.
         reconnectionManager.attemptReconnection(this::resubscribe, stateMachine::reconnectFailed);
+    }
+
+    private void onRetry(RetryContext retry) {
+        if (!isClosed()) {
+            notifyListener(() -> listener.onRetry(retry));
+        }
     }
 
     private CompletableFuture<Void> resubscribe() {

@@ -20,6 +20,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -39,6 +40,7 @@ import io.etcd.jetcd.common.exception.ErrorCode;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.test.EtcdConstants;
+import io.etcd.jetcd.watch.RetryContext;
 import io.etcd.jetcd.watch.WatchResponse;
 import io.vertx.core.Context;
 import io.vertx.core.DeploymentOptions;
@@ -125,20 +127,44 @@ class WatchReconnectRevisionTest {
         }
     }
 
-    @Test
-    void closingWatchClientFromErrorCallbackStopsReconnection() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 1 })
+    void closingWatchClientFromErrorCallbackStopsReconnection(int retriesBeforeClose) throws Exception {
         var vertx = Vertx.vertx();
         BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
+        var retries = new AtomicInteger();
         var completed = new CompletableFuture<Void>();
         try (Client client = startServer(vertx, subscriptions).build()) {
             var watches = client.getWatchClient();
-            var watcher = watches.watch(TestUtil.bytesOf("key"), response -> {
-            }, error -> watches.close(),
-                () -> completed.complete(null));
-            await(nextSubscription(subscriptions, 0).connection().close());
+            var watcher = watches.watch(TestUtil.bytesOf("key"), new Watch.Listener() {
+                @Override
+                public void onNext(WatchResponse response) {
+                }
+
+                @Override
+                public void onError(Throwable error) {
+                    if (retries.get() == retriesBeforeClose) {
+                        watches.close();
+                    }
+                }
+
+                @Override
+                public void onRetry(RetryContext retry) {
+                    retries.incrementAndGet();
+                }
+
+                @Override
+                public void onCompleted() {
+                    completed.complete(null);
+                }
+            });
+            for (int i = 0; i <= retriesBeforeClose; i++) {
+                await(nextSubscription(subscriptions, 0).connection().close());
+            }
             completed.get(5, TimeUnit.SECONDS);
             assertThat(watcher.isClosed()).isTrue();
             assertThat(subscriptions.poll(1, TimeUnit.SECONDS)).isNull();
+            assertThat(retries).hasValue(retriesBeforeClose);
         } finally {
             await(vertx.close());
         }

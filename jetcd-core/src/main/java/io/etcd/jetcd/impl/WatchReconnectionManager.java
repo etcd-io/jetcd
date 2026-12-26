@@ -34,32 +34,20 @@ import dev.failsafe.RetryPolicy;
  */
 final class WatchReconnectionManager {
     private final Context context;
-    private final WatchOption option;
-    private final Consumer<RetryContext> onRetry;
-    private final WatchStateMachine stateMachine;
     private final RetryPolicy<Void> retryPolicy;
-
     private volatile CompletableFuture<Void> reconnectFuture;
 
-    /**
-     * Creates a new reconnection manager.
-     *
-     * @param context      the owning Vert.x context
-     * @param option       watch configuration with reconnection parameters
-     * @param onRetry      notification of retry attempts
-     * @param stateMachine state machine to check if watch is closed
-     */
-    WatchReconnectionManager(
-        Context context,
-        WatchOption option,
-        Consumer<RetryContext> onRetry,
-        WatchStateMachine stateMachine) {
-
+    WatchReconnectionManager(Context context, WatchOption option, Consumer<RetryContext> onRetry) {
         this.context = context;
-        this.option = option;
-        this.onRetry = onRetry;
-        this.stateMachine = stateMachine;
-        this.retryPolicy = buildRetryPolicy();
+        this.retryPolicy = RetryPolicy.<Void> builder()
+            .withMaxRetries(option.maxReconnectAttempts())
+            .withBackoff(option.initialReconnectDelay(), option.maxReconnectDelay())
+            .withJitter(option.reconnectJitter())
+            .onRetry(e -> {
+                var retry = new RetryContext(e.getAttemptCount(), option.maxReconnectAttempts(), e.getLastException());
+                Exceptions.quietly(() -> onRetry.accept(retry));
+            })
+            .build();
     }
 
     /**
@@ -110,21 +98,5 @@ final class WatchReconnectionManager {
     boolean isReconnecting() {
         var attempt = reconnectFuture;
         return attempt != null && !attempt.isDone();
-    }
-
-    private RetryPolicy<Void> buildRetryPolicy() {
-        return RetryPolicy.<Void> builder()
-            .withMaxRetries(option.maxReconnectAttempts())
-            .withBackoff(option.initialReconnectDelay(), option.maxReconnectDelay())
-            .withJitter(option.reconnectJitter())
-            .onRetry(e -> {
-                if (stateMachine.isClosed()) {
-                    return;
-                }
-
-                var retry = new RetryContext(e.getAttemptCount(), option.maxReconnectAttempts(), e.getLastException());
-                Exceptions.quietly(() -> onRetry.accept(retry));
-            })
-            .build();
     }
 }

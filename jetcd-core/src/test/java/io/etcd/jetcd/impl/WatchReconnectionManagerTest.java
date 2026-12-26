@@ -34,7 +34,6 @@ import org.junit.jupiter.api.Timeout;
 
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.watch.RetryContext;
-import io.etcd.jetcd.watch.WatchState;
 import io.vertx.core.Vertx;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,12 +46,10 @@ public class WatchReconnectionManagerTest {
     private final List<RetryContext> retries = new CopyOnWriteArrayList<>();
     private final CompletableFuture<Throwable> reconnectFailure = new CompletableFuture<>();
     private Vertx vertx;
-    private WatchStateMachine stateMachine;
 
     @BeforeEach
     public void setUp() {
         vertx = Vertx.vertx();
-        stateMachine = createStateMachine();
     }
 
     @AfterEach
@@ -63,7 +60,7 @@ public class WatchReconnectionManagerTest {
     }
 
     private WatchReconnectionManager manager(WatchOption option) {
-        return new WatchReconnectionManager(vertx.getOrCreateContext(), option, retries::add, stateMachine);
+        return new WatchReconnectionManager(vertx.getOrCreateContext(), option, retries::add);
     }
 
     private void awaitSuccess(WatchReconnectionManager manager) {
@@ -180,26 +177,6 @@ public class WatchReconnectionManagerTest {
     }
 
     @Test
-    void suppressesRetryNotificationsAfterWatchCloses() throws Exception {
-        var manager = manager(WatchOption.builder()
-            .withMaxReconnectAttempts(3)
-            .withInitialReconnectDelay(Duration.ofMillis(50))
-            .withReconnectJitter(Duration.ofMillis(25))
-            .build());
-        var attempts = new AtomicInteger();
-        manager.attemptReconnection(() -> {
-            if (attempts.incrementAndGet() == 3) {
-                stateMachine.close();
-            }
-            throw new IllegalStateException("disconnected");
-        }, reconnectFailure::complete);
-
-        reconnectFailure.get(5, TimeUnit.SECONDS);
-        assertThat(attempts).hasValue(4);
-        assertThat(retries).extracting(RetryContext::attemptCount).containsExactly(1, 2);
-    }
-
-    @Test
     public void testCustomReconnectionParameters() throws Exception {
         var failure = new IllegalStateException("disconnected");
         var manager = manager(WatchOption.builder()
@@ -219,38 +196,6 @@ public class WatchReconnectionManagerTest {
         assertThat(retries).extracting(RetryContext::isLastAttempt).containsExactly(false, false, true);
     }
 
-    private WatchStateMachine createStateMachine() {
-        return new WatchStateMachine(new WatchStateMachine.Handler() {
-            @Override
-            public void onConnect() {
-            }
-
-            @Override
-            public void onSubscribe() {
-            }
-
-            @Override
-            public void onReady() {
-            }
-
-            @Override
-            public void onReconnect() {
-            }
-
-            @Override
-            public void onClose() {
-            }
-
-            @Override
-            public void onError(Throwable error) {
-            }
-
-            @Override
-            public void onStateChange(WatchState oldState, WatchState newState) {
-            }
-        });
-    }
-
     @Test
     public void testReconnectionWithJitter() {
         var attempts = new AtomicInteger();
@@ -262,7 +207,7 @@ public class WatchReconnectionManagerTest {
             .withReconnectJitter(Duration.ofMillis(50))
             .build();
         var manager = new WatchReconnectionManager(vertx.getOrCreateContext(), option,
-            retry -> retryTimestamps.add(System.currentTimeMillis()), stateMachine);
+            retry -> retryTimestamps.add(System.currentTimeMillis()));
 
         manager.attemptReconnection(() -> {
             if (attempts.incrementAndGet() < 5) {
