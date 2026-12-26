@@ -1,5 +1,6 @@
 [versions]
 grpc = "1.85.1"
+netty = "4.2.17.Final"
 log4j = "2.26.1"
 mockito = "5.24.0"
 slf4j = "2.0.20"
@@ -54,6 +55,9 @@ grpcProtobuf = { module = "io.grpc:grpc-protobuf", version.ref = "grpc" }
 grpcStub = { module = "io.grpc:grpc-stub", version.ref = "grpc" }
 grpcInprocess = { module = "io.grpc:grpc-inprocess", version.ref = "grpc" }
 grpcUtil = { module = "io.grpc:grpc-util", version.ref = "grpc" }
+
+nettyCodecHttp = { module = "io.netty:netty-codec-http", version.ref = "netty" }
+nettyResolverDns = { module = "io.netty:netty-resolver-dns", version.ref = "netty" }
 
 vertxGrpc = { module = "io.vertx:vertx-grpc", version.ref = "vertx" }
 
