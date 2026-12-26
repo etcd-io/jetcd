@@ -211,17 +211,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler, Watch
             return;
         }
         // Count the original failure so the first replacement also observes the backoff.
-        reconnectionManager.attemptReconnection(this::resubscribe, new WatchReconnectionManager.ReconnectionCallback() {
-            @Override
-            public void onReconnectSucceeded() {
-                // The watch is already active when the subscription completes.
-            }
-
-            @Override
-            public void onReconnectFailed(Throwable error) {
-                stateMachine.reconnectFailed(error);
-            }
-        });
+        reconnectionManager.attemptReconnection(this::resubscribe, stateMachine::reconnectFailed);
     }
 
     private CompletableFuture<Void> resubscribe() {

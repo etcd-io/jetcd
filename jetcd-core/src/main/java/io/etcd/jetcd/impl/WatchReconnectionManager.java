@@ -16,6 +16,7 @@
 
 package io.etcd.jetcd.impl;
 
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -29,43 +30,9 @@ import io.vertx.core.Context;
 import dev.failsafe.RetryPolicy;
 
 /**
- * Manages reconnection attempts for watch connections using exponential backoff.
- * Encapsulates Failsafe retry logic and listener notifications.
- *
- * <p>
- * This class is responsible for:
- * </p>
- * <ul>
- * <li>Building retry policies based on WatchOption configuration</li>
- * <li>Managing reconnection attempts with exponential backoff</li>
- * <li>Tracking in-progress reconnection futures</li>
- * <li>Notifying listeners of retry attempts</li>
- * <li>Handling reconnection cancellation</li>
- * </ul>
- *
- * <p>
- * Thread Safety: All operations should be called from the Vert.x event loop thread.
- * </p>
+ * Retries watch subscriptions with backoff on the owning Vert.x context.
  */
 final class WatchReconnectionManager {
-
-    /**
-     * Callback interface for reconnection results.
-     */
-    interface ReconnectionCallback {
-        /**
-         * Called when reconnection succeeds after retry.
-         */
-        void onReconnectSucceeded();
-
-        /**
-         * Called when reconnection fails after exhausting all retries.
-         *
-         * @param error the failure cause
-         */
-        void onReconnectFailed(Throwable error);
-    }
-
     private final Context context;
     private final WatchOption option;
     private final Consumer<RetryContext> onRetry;
@@ -96,23 +63,19 @@ final class WatchReconnectionManager {
     }
 
     /**
-     * Attempts reconnection with retry logic.
-     * If a reconnection is already in progress, this is a no-op.
-     *
-     * @param  subscribe            action completing when the subscription is acknowledged
-     * @param  callback             callback for reconnection result
-     * @throws NullPointerException if callback is null
+     * Retries until the server confirms the subscription. Only exhaustion of the
+     * retry budget is reported here. The watch handles confirmation in onReady().
      */
-    void attemptReconnection(Supplier<CompletableFuture<Void>> subscribe, ReconnectionCallback callback) {
-        java.util.Objects.requireNonNull(callback, "callback cannot be null");
+    void attemptReconnection(Supplier<CompletableFuture<Void>> subscribe, Consumer<Throwable> onFailure) {
+        Objects.requireNonNull(onFailure, "onFailure");
 
-        if (reconnectFuture != null && !reconnectFuture.isDone()) {
+        if (isReconnecting()) {
             return;
         }
 
         var attempt = dev.failsafe.Failsafe.with(retryPolicy)
             .with(Failsafe.vertxScheduler(context))
-            .getStageAsync(() -> subscribe.get());
+            .getStageAsync(subscribe::get);
         reconnectFuture = attempt;
         // The original future owns cancellation and identifies which attempt completed.
         @SuppressWarnings("ReferenceEquality")
@@ -121,10 +84,8 @@ final class WatchReconnectionManager {
                 return;
             }
             reconnectFuture = null;
-            if (error == null) {
-                callback.onReconnectSucceeded();
-            } else {
-                callback.onReconnectFailed(error);
+            if (error != null) {
+                onFailure.accept(error);
             }
         });
     }
