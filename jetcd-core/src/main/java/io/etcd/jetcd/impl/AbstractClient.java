@@ -110,36 +110,12 @@ abstract class AbstractClient {
      * @return               a {@link CompletableFuture} wrapping the given {@link Future}
      */
     protected <S, T> CompletableFuture<T> completable(Future<S> sourceFuture, Function<S, T> resultConvert) {
-        return completable(sourceFuture, resultConvert, EtcdExceptionFactory::toEtcdException);
+        return completable(sourceFuture.compose(
+            result -> Future.succeededFuture(resultConvert.apply(result)),
+            error -> Future.failedFuture(EtcdExceptionFactory.toEtcdException(error))));
     }
 
-    /**
-     * Converts Future of Type S to CompletableFuture of Type T.
-     *
-     * @param  sourceFuture       the Future to wrap
-     * @param  resultConvert      the result converter
-     * @param  exceptionConverter the exception mapper
-     * @return                    a {@link CompletableFuture} wrapping the given {@link Future}
-     */
-    protected <S, T> CompletableFuture<T> completable(
-        Future<S> sourceFuture,
-        Function<S, T> resultConvert,
-        Function<Throwable, Throwable> exceptionConverter) {
-
-        return completable(
-            sourceFuture.compose(
-                r -> Future.succeededFuture(resultConvert.apply(r)),
-                e -> Future.failedFuture(exceptionConverter.apply(e))));
-    }
-
-    /**
-     * Converts Future of Type S to CompletableFuture of Type T.
-     *
-     * @param  sourceFuture the Future to wrap
-     * @return              a {@link CompletableFuture} wrapping the given {@link Future}
-     */
-    protected <S> CompletableFuture<S> completable(
-        Future<S> sourceFuture) {
+    protected <S> CompletableFuture<S> completable(Future<S> sourceFuture) {
         return sourceFuture.toCompletionStage().toCompletableFuture();
     }
 

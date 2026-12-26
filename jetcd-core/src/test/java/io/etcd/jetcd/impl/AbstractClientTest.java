@@ -331,44 +331,31 @@ class AbstractClientTest {
         assertThat(attempts).hasValue(1);
     }
 
-    // Test cases for Future to CompletableFuture Conversion
-
     @Test
-    void testCompletableConvertsSucceededFuture() throws Exception {
-        Future<String> future = createSuccessfulFuture("test-value");
-
-        CompletableFuture<String> result = testClient.testCompletable(future, s -> s);
-
-        assertThat(result).succeedsWithin(1, TimeUnit.SECONDS).isEqualTo("test-value");
-    }
-
-    @Test
-    void testCompletableConvertsFailedFuture() {
-        Future<String> future = createFailedFuture(GrpcStatus.INTERNAL);
-
-        CompletableFuture<String> result = testClient.testCompletable(future, s -> s);
-
-        assertThatThrownBy(() -> result.get(1, TimeUnit.SECONDS))
-            .hasCauseInstanceOf(EtcdException.class);
-    }
-
-    @Test
-    void testCompletableAppliesResultTransformation() throws Exception {
-        Future<String> future = createSuccessfulFuture("test");
-
-        CompletableFuture<Integer> result = testClient.testCompletable(future, String::length);
+    void completableTransformsSuccessfulResults() {
+        var result = testClient.completable(createSuccessfulFuture("test"), String::length);
 
         assertThat(result).succeedsWithin(1, TimeUnit.SECONDS).isEqualTo(4);
     }
 
     @Test
-    void testCompletableAppliesExceptionConversion() {
+    void completableConvertsSourceFailures() {
         Future<String> future = createFailedFuture(GrpcStatus.INTERNAL);
 
-        CompletableFuture<String> result = testClient.testCompletable(future, s -> s);
+        var result = testClient.completable(future, String::length);
 
-        assertThatThrownBy(() -> result.get(1, TimeUnit.SECONDS))
-            .hasCauseInstanceOf(EtcdException.class);
+        assertThatThrownBy(result::join).hasCauseInstanceOf(EtcdException.class);
+    }
+
+    @Test
+    void completablePreservesMapperFailures() {
+        var failure = new IllegalArgumentException("invalid response");
+
+        var result = testClient.completable(createSuccessfulFuture("test"), value -> {
+            throw failure;
+        });
+
+        assertThatThrownBy(result::join).hasCause(failure);
     }
 
     /**
@@ -389,13 +376,6 @@ class AbstractClientTest {
             boolean retryTransportFailures) {
 
             return execute(supplier, resultConvert, retryTransportFailures);
-        }
-
-        <S, T> CompletableFuture<T> testCompletable(
-            Future<S> sourceFuture,
-            Function<S, T> resultConvert) {
-
-            return completable(sourceFuture, resultConvert);
         }
     }
 }
