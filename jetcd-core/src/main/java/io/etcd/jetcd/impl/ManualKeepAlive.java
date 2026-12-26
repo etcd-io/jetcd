@@ -29,6 +29,7 @@ import io.etcd.jetcd.common.exception.Exceptions;
 import io.etcd.jetcd.common.vertx.Failsafe;
 import io.etcd.jetcd.grpc.GrpcService;
 import io.etcd.jetcd.lease.LeaseKeepAliveResponse;
+import io.etcd.jetcd.support.Errors;
 import io.vertx.core.Context;
 import io.vertx.grpc.client.GrpcClientRequest;
 import io.vertx.grpc.client.InvalidStatusException;
@@ -87,7 +88,7 @@ final class ManualKeepAlive {
             if (error == null) {
                 result.complete(response);
             } else {
-                result.completeExceptionally(error);
+                result.completeExceptionally(AbstractClient.originalFailure(error));
             }
         });
         return result;
@@ -129,7 +130,10 @@ final class ManualKeepAlive {
                             response.endHandler(ignored -> {
                                 var status = response.status();
                                 if (status != null && status != GrpcStatus.OK) {
-                                    fail(new InvalidStatusException(GrpcStatus.OK, status));
+                                    var message = response.statusMessage();
+                                    boolean rejected = Errors.isRefreshableAuthError(status, message) && auth.invalidateToken();
+                                    fail(new AbstractClient.GrpcResponseException(
+                                        new InvalidStatusException(GrpcStatus.OK, status), message, rejected));
                                 } else {
                                     fail(newEtcdException(ErrorCode.UNAVAILABLE, "keep alive stream ended without a response"));
                                 }

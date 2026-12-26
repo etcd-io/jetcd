@@ -97,7 +97,9 @@ CloseableClient keepAlive = client.getLeaseClient().keepAlive(
 
 Jetcd delivers callbacks serially for each lease registration on Vert.x workers. A slow listener may skip intermediate heartbeats and reconnect errors while the client continues renewing the lease. Terminal notifications follow the callbacks still pending for the registration. Use `keepAliveOnce(leaseId)` when you need a single renewal response.
 These calls share a separate stream and never start periodic renewals.
-Transient transport failures follow the retry policy. A clean end without a
+Transient transport failures follow the retry policy. If etcd rejects a managed
+token as invalid or stale, pending renewals share a refreshed token and retry
+on a new stream within the same retry budget. A clean end without a
 reply fails pending calls with `UNAVAILABLE`. Cancel the future to stop queued
 work and retries. A renewal already sent can still take effect.
 

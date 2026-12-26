@@ -59,6 +59,7 @@ class GrpcAuthRefreshTest {
     private final BlockingQueue<Call<io.etcd.jetcd.api.RangeRequest, io.etcd.jetcd.api.RangeResponse>> rangeCalls = new LinkedBlockingQueue<>();
     private final BlockingQueue<Call<io.etcd.jetcd.api.WatchRequest, io.etcd.jetcd.api.WatchResponse>> watchCalls = new LinkedBlockingQueue<>();
     private final BlockingQueue<Call<io.etcd.jetcd.api.CampaignRequest, io.etcd.jetcd.api.CampaignResponse>> campaignCalls = new LinkedBlockingQueue<>();
+    private final BlockingQueue<Call<io.etcd.jetcd.api.LeaseKeepAliveRequest, io.etcd.jetcd.api.LeaseKeepAliveResponse>> renewalCalls = new LinkedBlockingQueue<>();
     private final AtomicInteger authenticationCount = new AtomicInteger();
     private final SecureByteSequence user = SecureByteSequence.from("user");
     private final SecureByteSequence password = SecureByteSequence.from("password");
@@ -82,6 +83,10 @@ class GrpcAuthRefreshTest {
 
         capture(server, io.etcd.jetcd.api.ElectionGrpcClient.Campaign, io.etcd.jetcd.api.CampaignRequest.getDefaultInstance(),
             campaignCalls, () -> {
+            });
+
+        capture(server, io.etcd.jetcd.api.LeaseGrpcClient.LeaseKeepAlive,
+            io.etcd.jetcd.api.LeaseKeepAliveRequest.getDefaultInstance(), renewalCalls, () -> {
             });
 
         var http = await(vertx.createHttpServer().requestHandler(server).listen(0, EtcdConstants.LOCALHOST));
@@ -198,6 +203,60 @@ class GrpcAuthRefreshTest {
                 .isInstanceOf(EtcdException.class).hasMessage(message);
             assertThat(authenticationCount).hasValue(1);
             assertThat(campaignCalls).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = GrpcStatus.class, names = { "UNAUTHENTICATED", "INVALID_ARGUMENT" })
+    void retriesPendingManualRenewalsWithOneReplacementToken(GrpcStatus status) throws Exception {
+        try (Client client = builder.build()) {
+            var lease = client.getLeaseClient();
+            var first = lease.keepAliveOnce(1);
+            var second = lease.keepAliveOnce(2);
+            replyWithToken(next(authCalls), "expired");
+            var rejected = next(renewalCalls);
+            assertThat(rejected.token()).isEqualTo("expired");
+            assertThat(next(renewalCalls).response()).isSameAs(rejected.response());
+            await(rejected.response().status(status).statusMessage(authMessage(status)).end());
+
+            replyWithToken(next(authCalls), "replacement");
+            var retry = next(renewalCalls);
+            assertThat(retry.token()).isEqualTo("replacement");
+            assertThat(next(renewalCalls).response()).isSameAs(retry.response());
+            await(retry.response().write(io.etcd.jetcd.api.LeaseKeepAliveResponse.newBuilder().setID(2).setTTL(12).build()));
+            await(retry.response().write(io.etcd.jetcd.api.LeaseKeepAliveResponse.newBuilder().setID(1).setTTL(11).build()));
+            assertThat(first.get(5, TimeUnit.SECONDS).getTTL()).isEqualTo(11);
+            assertThat(second.get(5, TimeUnit.SECONDS).getTTL()).isEqualTo(12);
+            assertThat(authenticationCount).hasValue(2);
+        }
+    }
+
+    @Test
+    void stopsManualRenewalAfterTheConfiguredAuthRetry() throws Exception {
+        try (Client client = builder.build()) {
+            var renewal = client.getLeaseClient().keepAliveOnce(1);
+            for (String token : new String[] { "expired", "rejected-again" }) {
+                replyWithToken(next(authCalls), token);
+                var attempt = next(renewalCalls);
+                assertThat(attempt.token()).isEqualTo(token);
+                await(attempt.response().status(GrpcStatus.UNAUTHENTICATED)
+                    .statusMessage(Errors.INVALID_AUTH_TOKEN_ERROR_MESSAGE).end());
+            }
+            assertThatThrownBy(() -> renewal.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(InvalidStatusException.class);
+            assertThat(authenticationCount).hasValue(2);
+        }
+    }
+
+    @Test
+    void preservesUnrelatedManualRenewalFailures() throws Exception {
+        try (Client client = builder.build()) {
+            var renewal = client.getLeaseClient().keepAliveOnce(1);
+            replyWithToken(next(authCalls), "original");
+            await(next(renewalCalls).response().status(GrpcStatus.UNAUTHENTICATED).statusMessage("access denied").end());
+            assertThatThrownBy(() -> renewal.get(5, TimeUnit.SECONDS)).cause().isInstanceOfSatisfying(
+                InvalidStatusException.class, error -> assertThat(error.actualStatus()).isEqualTo(GrpcStatus.UNAUTHENTICATED));
+            assertThat(authenticationCount).hasValue(1);
+            assertThat(renewalCalls).isEmpty();
         }
     }
 

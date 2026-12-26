@@ -65,7 +65,8 @@ public interface Lease extends CloseableClient {
 
     /**
      * Request one renewal on a shared stream without scheduling periodic heartbeats.
-     * Transport failures follow the client retry policy. A clean end without a reply
+     * Transient transport failures and confirmed rejections of managed tokens follow
+     * the client retry policy. A clean end without a reply
      * fails pending calls with UNAVAILABLE. The next call opens a new stream.
      * A timed get only bounds the wait. Cancel the future to stop unsent work and
      * retries. An already sent renewal may still take effect. Closing the client

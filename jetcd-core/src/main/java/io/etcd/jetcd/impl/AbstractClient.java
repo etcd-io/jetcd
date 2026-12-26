@@ -364,7 +364,7 @@ abstract class AbstractClient {
         /** Whether the request was rejected before execution. */
         private final boolean rejectedBeforeExecution;
 
-        private GrpcResponseException(InvalidStatusException cause, String message, boolean rejectedBeforeExecution) {
+        GrpcResponseException(InvalidStatusException cause, String message, boolean rejectedBeforeExecution) {
             super(message, cause, false, false);
             this.status = cause.actualStatus();
             this.rejectedBeforeExecution = rejectedBeforeExecution;
