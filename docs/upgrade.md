@@ -117,6 +117,10 @@ work and retries. A renewal already sent can still take effect.
 
 Other streaming APIs use the same listener pattern. Migrate `snapshot(StreamObserver<SnapshotResponse>)` to `snapshot(Maintenance.Listener)` or the callback overload. If you only need to write a backup, use `snapshot(OutputStream)` and close the caller-owned stream after the future completes. For a watch that must observe a subsequent write, use `watchAsync(...)` and chain the write after etcd confirms the watch. Keep the returned watcher so you can close it. [Watch behavior](design/watch.md)
 
+If you used an earlier Vert.x snapshot, recompile watch listeners against the
+`WatchState` enum. Replace record checks such as `state instanceof WatchState.Watching`
+with `state == WatchState.WATCHING`.
+
 If your application inspected `io.grpc.Status` for etcd operation failures, handle `EtcdException` and its `getErrorCode()` instead. A failed `CompletableFuture` may wrap the exception.
 
 Election calls report `NoLeaderException` or `NotLeaderException` for the corresponding etcd response. Any other RPC failure carries its original status, server message, and cause in an `EtcdException`.

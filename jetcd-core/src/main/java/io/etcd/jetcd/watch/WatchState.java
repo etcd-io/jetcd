@@ -17,52 +17,17 @@
 package io.etcd.jetcd.watch;
 
 /**
- * Represents the state of a watcher's connection lifecycle.
- *
- * <p>
- * This sealed interface ensures exhaustive handling of all watch states
- * and allows for state-specific data to be attached in the future.
+ * Connection lifecycle of a watcher.
  */
-public sealed interface WatchState {
-
-    /**
-     * Initial state - connecting to gRPC stream.
-     */
-    record Connecting() implements WatchState {
-    }
-
-    /**
-     * Stream connected - subscribe request sent, awaiting confirmation.
-     */
-    record Subscribing() implements WatchState {
-    }
-
-    /**
-     * Watch active - receiving events.
-     */
-    record Watching() implements WatchState {
-    }
-
-    /**
-     * Connection lost - attempting to reconnect.
-     */
-    record Reconnecting() implements WatchState {
-    }
-
-    /**
-     * Terminal state - watcher closed.
-     */
-    record Closed() implements WatchState {
-    }
-
-    /** Connecting state. */
-    WatchState CONNECTING = new Connecting();
-    /** Subscribing state. */
-    WatchState SUBSCRIBING = new Subscribing();
-    /** Watching state. */
-    WatchState WATCHING = new Watching();
-    /** Reconnecting state. */
-    WatchState RECONNECTING = new Reconnecting();
-    /** Closed state. */
-    WatchState CLOSED = new Closed();
+public enum WatchState {
+    /** Opening the gRPC stream. */
+    CONNECTING,
+    /** Waiting for etcd to confirm the subscription. */
+    SUBSCRIBING,
+    /** The watch is active and receiving events. */
+    WATCHING,
+    /** Waiting to retry after a stream failure. */
+    RECONNECTING,
+    /** Terminal state. The watcher will receive no further events. */
+    CLOSED
 }

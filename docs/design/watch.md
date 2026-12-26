@@ -17,7 +17,11 @@ WatchClient
 
 ## State Machine
 
-States: `Connecting` → `Subscribing` → `Watching` ↔ `Reconnecting` → `Closed`
+The state machine and `Watch.Listener.onStateChange` use the same `WatchState` enum.
+A watch starts in `CONNECTING`, moves to `SUBSCRIBING` and enters `WATCHING`
+when etcd confirms the subscription. A recoverable failure moves the watch to
+`RECONNECTING`. Each retry starts again at `CONNECTING`. Closing the watch
+from any state moves it to the terminal `CLOSED` state.
 
 ## Key Behaviors
 

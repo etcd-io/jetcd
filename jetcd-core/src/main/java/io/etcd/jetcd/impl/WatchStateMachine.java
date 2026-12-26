@@ -16,76 +16,12 @@
 
 package io.etcd.jetcd.impl;
 
+import io.etcd.jetcd.watch.WatchState;
+
 /**
- * State machine for watch lifecycle management.
- *
- * <p>
- * The caller serializes all state transitions on the owning Vert.x context.
- * </p>
- *
- * <p>
- * State flow:
- * </p>
- *
- * <pre>
- * CONNECTING → SUBSCRIBING → WATCHING ←→ RECONNECTING
- *     ↓            ↓            ↓              ↓
- *                      CLOSED (terminal)
- * </pre>
+ * The owning Vert.x context serializes watch state transitions.
  */
 final class WatchStateMachine {
-
-    sealed interface State {
-        /**
-         * Initial state - connecting to gRPC stream.
-         */
-        record Connecting() implements State {
-            @Override
-            public String toString() {
-                return "CONNECTING";
-            }
-        }
-
-        /**
-         * Stream connected - subscribe request sent, awaiting confirmation.
-         */
-        record Subscribing() implements State {
-            @Override
-            public String toString() {
-                return "SUBSCRIBING";
-            }
-        }
-
-        /**
-         * Watch active - receiving events.
-         */
-        record Watching() implements State {
-            @Override
-            public String toString() {
-                return "WATCHING";
-            }
-        }
-
-        /**
-         * Connection lost - attempting to reconnect.
-         */
-        record Reconnecting() implements State {
-            @Override
-            public String toString() {
-                return "RECONNECTING";
-            }
-        }
-
-        /**
-         * Terminal state - watcher closed.
-         */
-        record Closed() implements State {
-            @Override
-            public String toString() {
-                return "CLOSED";
-            }
-        }
-    }
 
     /**
      * Handler for state transition callbacks.
@@ -125,21 +61,27 @@ final class WatchStateMachine {
         /**
          * Called when the state changes.
          */
-        void onStateChange(State oldState, State newState);
+        void onStateChange(WatchState oldState, WatchState newState);
     }
 
     private final Handler handler;
-    private volatile State state = new State.Connecting();
+    private volatile WatchState state = WatchState.CONNECTING;
 
     WatchStateMachine(Handler handler) {
         this.handler = handler;
+    }
+
+    private void transitionTo(WatchState next) {
+        WatchState previous = state;
+        state = next;
+        handler.onStateChange(previous, next);
     }
 
     /**
      * Starts the state machine by initiating connection.
      */
     void start() {
-        if (state instanceof State.Connecting) {
+        if (state == WatchState.CONNECTING) {
             handler.onConnect();
         } else {
             handler.onError(new IllegalStateException("start() called in state: " + state));
@@ -150,12 +92,10 @@ final class WatchStateMachine {
      * Called when the gRPC stream is ready for writing.
      */
     void streamReady() {
-        if (state instanceof State.Connecting) {
-            State oldState = state;
-            state = new State.Subscribing();
-            handler.onStateChange(oldState, state);
+        if (state == WatchState.CONNECTING) {
+            transitionTo(WatchState.SUBSCRIBING);
             handler.onSubscribe();
-        } else if (!(state instanceof State.Closed)) {
+        } else if (!isClosed()) {
             handler.onError(new IllegalStateException("streamReady() called in state: " + state));
         }
     }
@@ -164,12 +104,10 @@ final class WatchStateMachine {
      * Called when the watch is created/confirmed by the server.
      */
     void watchCreated() {
-        if (state instanceof State.Subscribing) {
-            State oldState = state;
-            state = new State.Watching();
-            handler.onStateChange(oldState, state);
+        if (state == WatchState.SUBSCRIBING) {
+            transitionTo(WatchState.WATCHING);
             handler.onReady();
-        } else if (!(state instanceof State.Closed)) {
+        } else if (!isClosed()) {
             handler.onError(new IllegalStateException("watchCreated() called in state: " + state));
         }
     }
@@ -178,10 +116,8 @@ final class WatchStateMachine {
      * Called when the watch is canceled by the server.
      */
     void watchCanceled(Throwable error) {
-        if (!(state instanceof State.Closed)) {
-            State oldState = state;
-            state = new State.Closed();
-            handler.onStateChange(oldState, state);
+        if (!isClosed()) {
+            transitionTo(WatchState.CLOSED);
             handler.onError(error);
             handler.onClose();
         }
@@ -198,27 +134,22 @@ final class WatchStateMachine {
      * Called when the stream encounters an error.
      */
     void streamError(Throwable error) {
-        if (state instanceof State.Watching || state instanceof State.Subscribing || state instanceof State.Connecting) {
-            State oldState = state;
-            handler.onError(error);
-            state = new State.Reconnecting();
-            handler.onStateChange(oldState, state);
-            handler.onReconnect();
-        } else if (!(state instanceof State.Closed) && !(state instanceof State.Reconnecting)) {
-            handler.onError(new IllegalStateException("streamError() called in state: " + state));
+        if (isClosed() || state == WatchState.RECONNECTING) {
+            return;
         }
+        handler.onError(error);
+        transitionTo(WatchState.RECONNECTING);
+        handler.onReconnect();
     }
 
     /**
      * Called when reconnection succeeds - restarts the connection flow.
      */
     void reconnectSucceeded() {
-        if (state instanceof State.Reconnecting) {
-            State oldState = state;
-            state = new State.Connecting();
-            handler.onStateChange(oldState, state);
+        if (state == WatchState.RECONNECTING) {
+            transitionTo(WatchState.CONNECTING);
             handler.onConnect();
-        } else if (!(state instanceof State.Closed)) {
+        } else if (!isClosed()) {
             handler.onError(new IllegalStateException("reconnectSucceeded() called in state: " + state));
         }
     }
@@ -227,13 +158,11 @@ final class WatchStateMachine {
      * Called when reconnection fails after max retries.
      */
     void reconnectFailed(Throwable error) {
-        if (state instanceof State.Reconnecting) {
-            State oldState = state;
-            state = new State.Closed();
-            handler.onStateChange(oldState, state);
+        if (state == WatchState.RECONNECTING) {
+            transitionTo(WatchState.CLOSED);
             handler.onError(error);
             handler.onClose();
-        } else if (!(state instanceof State.Closed)) {
+        } else if (!isClosed()) {
             handler.onError(new IllegalStateException("reconnectFailed() called in state: " + state));
         }
     }
@@ -242,10 +171,8 @@ final class WatchStateMachine {
      * Called to close the watcher.
      */
     void close() {
-        if (!(state instanceof State.Closed)) {
-            State oldState = state;
-            state = new State.Closed();
-            handler.onStateChange(oldState, state);
+        if (!isClosed()) {
+            transitionTo(WatchState.CLOSED);
             handler.onClose();
         }
     }
@@ -253,7 +180,7 @@ final class WatchStateMachine {
     /**
      * Returns the current state.
      */
-    State currentState() {
+    WatchState currentState() {
         return state;
     }
 
@@ -261,13 +188,13 @@ final class WatchStateMachine {
      * Returns true if the watcher is closed.
      */
     boolean isClosed() {
-        return state instanceof State.Closed;
+        return state == WatchState.CLOSED;
     }
 
     /**
      * Returns true if the watcher is actively watching.
      */
     boolean isWatching() {
-        return state instanceof State.Watching;
+        return state == WatchState.WATCHING;
     }
 }

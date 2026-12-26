@@ -124,8 +124,8 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
             }
 
             @Override
-            public void onStateChange(WatchStateMachine.State oldState, WatchStateMachine.State newState) {
-                handleStateChange(oldState, newState);
+            public void onStateChange(WatchState oldState, WatchState newState) {
+                notifyListener(() -> listener.onStateChange(oldState, newState));
             }
         });
     }
@@ -295,22 +295,6 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
         }
     }
 
-    private void handleStateChange(WatchStateMachine.State oldState, WatchStateMachine.State newState) {
-        WatchState oldPublicState = toPublicState(oldState);
-        WatchState newPublicState = toPublicState(newState);
-        notifyListener(() -> listener.onStateChange(oldPublicState, newPublicState));
-    }
-
-    private static WatchState toPublicState(WatchStateMachine.State state) {
-        return switch (state) {
-            case WatchStateMachine.State.Connecting() -> WatchState.CONNECTING;
-            case WatchStateMachine.State.Subscribing() -> WatchState.SUBSCRIBING;
-            case WatchStateMachine.State.Watching() -> WatchState.WATCHING;
-            case WatchStateMachine.State.Reconnecting() -> WatchState.RECONNECTING;
-            case WatchStateMachine.State.Closed() -> WatchState.CLOSED;
-        };
-    }
-
     // WatchStream.Handler implementation
 
     @Override
@@ -430,7 +414,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
             if (reconnectReady) {
                 reconnectReady = false;
                 stateMachine.reconnectSucceeded();
-            } else if (watchStream != null && !(stateMachine.currentState() instanceof WatchStateMachine.State.Reconnecting)) {
+            } else if (watchStream != null && stateMachine.currentState() != WatchState.RECONNECTING) {
                 watchStream.requestNext();
             }
         }

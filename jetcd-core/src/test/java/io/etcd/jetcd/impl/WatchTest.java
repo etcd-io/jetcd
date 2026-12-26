@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -48,6 +49,7 @@ import io.etcd.jetcd.test.EtcdClusterExtension;
 import io.etcd.jetcd.watch.WatchEvent;
 import io.etcd.jetcd.watch.WatchEvent.EventType;
 import io.etcd.jetcd.watch.WatchResponse;
+import io.etcd.jetcd.watch.WatchState;
 
 import static io.etcd.jetcd.impl.TestUtil.bytesOf;
 import static io.etcd.jetcd.impl.TestUtil.randomByteSequence;
@@ -79,6 +81,43 @@ public class WatchTest {
             return TestUtil.client(cluster).namespace(namespace).build();
         } else {
             return TestUtil.client(cluster).build();
+        }
+    }
+
+    @Test
+    void listenerReceivesStateChangesBeforeCompletion() throws Exception {
+        var states = new ArrayList<WatchState>();
+        var completed = new CompletableFuture<Void>();
+        var listener = new Watch.Listener() {
+            @Override
+            public void onNext(WatchResponse response) {
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                completed.completeExceptionally(error);
+            }
+
+            @Override
+            public void onCompleted() {
+                completed.complete(null);
+            }
+
+            @Override
+            public void onStateChange(WatchState previous, WatchState next) {
+                states.add(previous);
+                states.add(next);
+            }
+        };
+
+        try (Client client = createClient(false)) {
+            var watcher = client.getWatchClient().watchAsync(randomByteSequence(), listener).get(5, TimeUnit.SECONDS);
+            watcher.close();
+            completed.get(5, TimeUnit.SECONDS);
+            assertThat(states).containsExactly(
+                WatchState.CONNECTING, WatchState.SUBSCRIBING,
+                WatchState.SUBSCRIBING, WatchState.WATCHING,
+                WatchState.WATCHING, WatchState.CLOSED);
         }
     }
 

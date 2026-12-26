@@ -23,6 +23,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import io.etcd.jetcd.watch.WatchState;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -43,28 +45,28 @@ class WatchStateMachineTest {
     @Test
     void testHappyPath() {
         // Initial state
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Connecting.class);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.CONNECTING);
 
         // Start
         stateMachine.start();
         assertThat(handler.events).containsExactly("onConnect");
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Connecting.class);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.CONNECTING);
 
         // Stream ready
         handler.clear();
         stateMachine.streamReady();
         assertThat(handler.events).containsExactly("onStateChange", "onSubscribe");
-        assertThat(handler.lastOldState).isInstanceOf(WatchStateMachine.State.Connecting.class);
-        assertThat(handler.lastNewState).isInstanceOf(WatchStateMachine.State.Subscribing.class);
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Subscribing.class);
+        assertThat(handler.lastOldState).isEqualTo(WatchState.CONNECTING);
+        assertThat(handler.lastNewState).isEqualTo(WatchState.SUBSCRIBING);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.SUBSCRIBING);
 
         // Watch created
         handler.clear();
         stateMachine.watchCreated();
         assertThat(handler.events).containsExactly("onStateChange", "onReady");
-        assertThat(handler.lastOldState).isInstanceOf(WatchStateMachine.State.Subscribing.class);
-        assertThat(handler.lastNewState).isInstanceOf(WatchStateMachine.State.Watching.class);
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Watching.class);
+        assertThat(handler.lastOldState).isEqualTo(WatchState.SUBSCRIBING);
+        assertThat(handler.lastNewState).isEqualTo(WatchState.WATCHING);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.WATCHING);
         assertThat(stateMachine.isWatching()).isTrue();
     }
 
@@ -79,17 +81,21 @@ class WatchStateMachineTest {
         // Transport failure
         stateMachine.streamError(new RuntimeException("connection lost"));
         assertThat(handler.events).containsExactly("onError", "onStateChange", "onReconnect");
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Reconnecting.class);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.RECONNECTING);
+        assertThat(handler.lastOldState).isEqualTo(WatchState.WATCHING);
+        assertThat(handler.lastNewState).isEqualTo(WatchState.RECONNECTING);
 
         // Reconnect succeeds
         handler.clear();
         stateMachine.reconnectSucceeded();
         assertThat(handler.events).containsExactly("onStateChange", "onConnect");
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Connecting.class);
+        assertThat(handler.lastOldState).isEqualTo(WatchState.RECONNECTING);
+        assertThat(handler.lastNewState).isEqualTo(WatchState.CONNECTING);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.CONNECTING);
     }
 
     @Test
-    void testStreamErrorTriggersReconnect() {
+    void testStreamErrorTriggersReconnectOnlyOnce() {
         // Get to WATCHING state
         stateMachine.start();
         stateMachine.streamReady();
@@ -99,9 +105,10 @@ class WatchStateMachineTest {
         // Stream error
         RuntimeException error = new RuntimeException("connection lost");
         stateMachine.streamError(error);
+        stateMachine.streamError(new RuntimeException("duplicate failure"));
         assertThat(handler.events).containsExactly("onError", "onStateChange", "onReconnect");
         assertThat(handler.lastError).isEqualTo(error);
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Reconnecting.class);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.RECONNECTING);
     }
 
     @Test
@@ -118,7 +125,7 @@ class WatchStateMachineTest {
         stateMachine.reconnectFailed(error);
         assertThat(handler.events).containsExactly("onStateChange", "onError", "onClose");
         assertThat(handler.lastError).isEqualTo(error);
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Closed.class);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.CLOSED);
         assertThat(stateMachine.isClosed()).isTrue();
     }
 
@@ -135,7 +142,7 @@ class WatchStateMachineTest {
         stateMachine.watchCanceled(error);
         assertThat(handler.events).containsExactly("onStateChange", "onError", "onClose");
         assertThat(handler.lastError).isEqualTo(error);
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Closed.class);
+        assertThat(stateMachine.currentState()).isEqualTo(WatchState.CLOSED);
     }
 
     @Test
@@ -268,8 +275,8 @@ class WatchStateMachineTest {
     private static class TestHandler implements WatchStateMachine.Handler {
         final List<String> events = new ArrayList<>();
         volatile Throwable lastError;
-        volatile WatchStateMachine.State lastOldState;
-        volatile WatchStateMachine.State lastNewState;
+        volatile WatchState lastOldState;
+        volatile WatchState lastNewState;
 
         void clear() {
             events.clear();
@@ -310,7 +317,7 @@ class WatchStateMachineTest {
         }
 
         @Override
-        public void onStateChange(WatchStateMachine.State oldState, WatchStateMachine.State newState) {
+        public void onStateChange(WatchState oldState, WatchState newState) {
             events.add("onStateChange");
             lastOldState = oldState;
             lastNewState = newState;

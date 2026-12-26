@@ -418,7 +418,7 @@ public class WatchReconnectionManagerTest {
             }
 
             @Override
-            public void onStateChange(WatchStateMachine.State oldState, WatchStateMachine.State newState) {
+            public void onStateChange(WatchState oldState, WatchState newState) {
             }
         });
     }
