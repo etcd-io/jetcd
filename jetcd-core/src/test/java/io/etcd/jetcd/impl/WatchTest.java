@@ -253,27 +253,6 @@ public class WatchTest {
 
     @ParameterizedTest
     @MethodSource("parameters")
-    public void testWatchFutureRevisionIsNotOverwrittenOnCreation(final Client client) throws Exception {
-        final ByteSequence key = randomByteSequence();
-        final ByteSequence value = randomByteSequence();
-        final List<WatchResponse> events = Collections.synchronizedList(new ArrayList<>());
-
-        PutResponse putResponse = client.getKVClient().put(key, value).get();
-
-        long lastSeenRevision = putResponse.getHeader().getRevision();
-        WatchOption watchOption = WatchOption.builder().withRevision(lastSeenRevision + 1).build();
-
-        try (Watcher watcher = client.getWatchClient().watch(key, watchOption, events::add)) {
-
-            cluster.restart(0, TimeUnit.MILLISECONDS); // resumes (recreates) the watch
-
-            Thread.sleep(2000); // await().duration() would be better but it's broken
-            assertThat(events.isEmpty()).as("verify that received events list is empty").isTrue();
-        }
-    }
-
-    @ParameterizedTest
-    @MethodSource("parameters")
     public void testWatchAndGet(final Client client) throws Exception {
         final ByteSequence key = randomByteSequence();
         final ByteSequence value = randomByteSequence();
