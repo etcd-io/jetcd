@@ -7,8 +7,6 @@
 
 jetcd is the official Java client for [etcd](https://github.com/etcd-io/etcd) v3.
 
-> Note: jetcd is work-in-progress and may break backward compatibility.
-
 ## Requirements
 
 Java 21 or above.
@@ -36,21 +34,62 @@ implementation "io.etcd:jetcd-core:$jetcdVersion"
 ## Quick Start
 
 ```java
-// Create client
-Client client = Client.builder("http://etcd0:2379", "http://etcd1:2379", "http://etcd2:2379")
-    .build();
+try (Client client = Client.builder("http://localhost:2379").build()) {
+    KV kv = client.getKVClient();
+    ByteSequence key = ByteSequence.from("test_key", StandardCharsets.UTF_8);
+    ByteSequence value = ByteSequence.from("test_value", StandardCharsets.UTF_8);
 
-// KV operations
-KV kvClient = client.getKVClient();
-ByteSequence key = ByteSequence.from("test_key", StandardCharsets.UTF_8);
-ByteSequence value = ByteSequence.from("test_value", StandardCharsets.UTF_8);
-
-kvClient.put(key, value).get();
-GetResponse response = kvClient.get(key).get();
-kvClient.delete(key).get();
-
-client.close();
+    kv.put(key, value).get(5, TimeUnit.SECONDS);
+    GetResponse response = kv.get(key).get(5, TimeUnit.SECONDS);
+    kv.delete(key).get(5, TimeUnit.SECONDS);
+}
 ```
+
+### Read timeouts and callbacks
+
+A timed `get` bounds the calling thread's wait. For asynchronous reads,
+`orTimeout` completes the future exceptionally when the deadline passes.
+In both cases an in-flight RPC may continue. The builder's `connectTimeout`
+only covers opening a connection.
+
+Vert.x can complete requests on an event loop. Keep callbacks short and send
+blocking or CPU-intensive work to an application executor. For example, with
+a live client, a key and an application-owned `Executor workers`:
+
+```java
+CompletableFuture<Long> count = client.getKVClient().get(key)
+    .orTimeout(5, TimeUnit.SECONDS)
+    .thenApplyAsync(GetResponse::getCount, workers);
+```
+
+If your application already runs Vert.x, pass its instance to
+`Client.builder(...).vertx(vertx)`. Closing jetcd leaves that instance running.
+
+### Batch writes
+
+Group distinct keys into transactions. This example takes a
+`Map<ByteSequence, ByteSequence> entries` and waits for each commit to bound
+the number of outstanding requests. Use it outside event-loop threads.
+
+```java
+KV kv = client.getKVClient();
+List<Op> batch = new ArrayList<>(64);
+for (var entry : entries.entrySet()) {
+    batch.add(Op.put(entry.getKey(), entry.getValue(), PutOption.DEFAULT));
+    if (batch.size() == 64) {
+        kv.txn().Then(batch.toArray(Op[]::new)).commit().get(10, TimeUnit.SECONDS);
+        batch.clear();
+    }
+}
+if (!batch.isEmpty()) {
+    kv.txn().Then(batch.toArray(Op[]::new)).commit().get(10, TimeUnit.SECONDS);
+}
+```
+
+Each transaction is atomic. Earlier batches remain committed if a later one
+fails. Choose the batch size to fit both the server's transaction operation
+limit and request byte limit. A timeout can happen after a commit, so check
+the stored state before replaying a write.
 
 ## Documentation
 

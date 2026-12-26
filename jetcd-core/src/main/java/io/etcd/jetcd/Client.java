@@ -121,7 +121,12 @@ public interface Client extends AutoCloseable {
         return new ClientBuilder(ServiceResolvers.endpoints(addresses));
     }
 
-    /** Creates a client builder for a collection of endpoint URIs. */
+    /**
+     * Creates a client builder for a collection of endpoint URIs.
+     *
+     * @param  addresses etcd server URIs
+     * @return           the builder
+     */
     static ClientBuilder builder(Collection<URI> addresses) {
         return builder((Iterable<URI>) addresses);
     }

@@ -54,7 +54,8 @@ public interface KV extends CloseableClient {
     CompletableFuture<PutResponse> put(ByteSequence key, ByteSequence value, PutOption option);
 
     /**
-     * retrieve value for the given key.
+     * Retrieve the value for the given key. Use a timed {@code get} to bound the caller's wait
+     * or {@code orTimeout} to time out the future. Neither guarantees cancellation of the RPC.
      *
      * @param  key key in ByteSequence
      * @return     GetResponse
@@ -62,7 +63,7 @@ public interface KV extends CloseableClient {
     CompletableFuture<GetResponse> get(ByteSequence key);
 
     /**
-     * retrieve keys with GetOption.
+     * Retrieve keys with GetOption. See {@link #get(ByteSequence)} for timeout behavior.
      *
      * @param  key    key in ByteSequence
      * @param  option GetOption

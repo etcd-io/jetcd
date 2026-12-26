@@ -56,6 +56,18 @@ Remove calls to `useVertx()`. If you pass a Vert.x instance with `vertx(vertx)`,
 - Use `leaseKeepAliveTimeout(Duration)` in place of `keepaliveTimeout(Duration)` to limit the wait for the first lease renewal response.
 - Lease grants retry only after a confirmed token rejection. The timeout on `grant(ttl, timeout, unit)` covers authentication, retries, and the grant response.
 
+## Locks and elections
+
+Use `tryLock(name, leaseId)` with a positive lease to check for immediate
+ownership. Contention fails with `LockAlreadyHeldException` and leaves waiters
+in place. For a queued `lock` or `campaign`, cancel the returned future if you
+stop waiting. A timed `get` alone leaves the request running. If a late grant
+is received, jetcd attempts to unlock or resign. If the reply is lost, the
+lease still controls ownership.
+
+Use `observeWithCancel(name, listener)` to close an individual observation.
+Closing the handle or the client completes the listener normally.
+
 ## Migrate streaming callbacks
 
 Replace `StreamObserver<LeaseKeepAliveResponse>` with `Lease.Listener` or the callback overload of `keepAlive`. Keep the registration handle and close it when you no longer need automatic renewal.
@@ -71,6 +83,10 @@ CloseableClient keepAlive = client.getLeaseClient().keepAlive(
 ```
 
 Jetcd delivers callbacks serially for each lease registration on Vert.x workers. A slow listener may skip intermediate heartbeats and reconnect errors while the client continues renewing the lease. Terminal notifications follow the callbacks still pending for the registration. Use `keepAliveOnce(leaseId)` when you need a single renewal response.
+These calls share a separate stream and never start periodic renewals.
+Transient transport failures follow the retry policy. A clean end without a
+reply fails pending calls with `UNAVAILABLE`. Cancel the future to stop queued
+work and retries. A renewal already sent can still take effect.
 
 Other streaming APIs use the same listener pattern. Migrate `snapshot(StreamObserver<SnapshotResponse>)` to `snapshot(Maintenance.Listener)` or the callback overload. If you only need to write a backup, use `snapshot(OutputStream)` and close the caller-owned stream after the future completes. For a watch that must observe a subsequent write, use `watchAsync(...)` and chain the write after etcd confirms the watch. Keep the returned watcher so you can close it. [Watch behavior](design/watch.md)
 

@@ -586,10 +586,12 @@ public final class ClientBuilder implements Cloneable {
     }
 
     /**
-     * configure Vertx instance.
+     * Use an application-owned Vert.x instance. The caller closes it after all clients.
+     * Callbacks can run on a Vert.x event loop. Offload blocking work to an application
+     * executor using an asynchronous continuation such as {@code thenApplyAsync}.
      *
      * @param  vertx                    Vertx instance to use.
-     * @return                          this builder to train
+     * @return                          this builder
      * @throws IllegalArgumentException if vertx is null
      */
     public ClientBuilder vertx(Vertx vertx) {
