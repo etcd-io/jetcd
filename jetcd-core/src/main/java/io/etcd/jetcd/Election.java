@@ -40,7 +40,8 @@ public interface Election extends CloseableClient {
      * {@code completeOnTimeout} aborts the campaign RPC. A timed
      * {@link CompletableFuture#get(long, java.util.concurrent.TimeUnit)} only limits the caller's wait.
      * If you stop waiting, cancel the original future. If the campaign already succeeded, resign leadership.
-     * Use separate leases for attempts that must be cancelled independently.
+     * Cleanup is best effort. Use a separate, explicit lease for each independent attempt so you
+     * can revoke it if necessary without affecting another campaign.
      *
      * @param  electionName election name
      * @param  leaseId      lease identifier

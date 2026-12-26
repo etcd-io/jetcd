@@ -89,6 +89,7 @@ final class ElectionImpl extends Impl implements Election {
             CampaignResponse::new,
             Errors::isRetryableForNoSafeRedoOp,
             this::convertException,
+            () -> removeCancelledWaiter(electionName, leaseId, proposal),
             response -> resignAfterCancellation(response.getLeader()));
     }
 

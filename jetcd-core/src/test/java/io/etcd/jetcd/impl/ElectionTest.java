@@ -92,32 +92,49 @@ public class ElectionTest {
             .succeedsWithin(OPERATION_TIMEOUT, TimeUnit.SECONDS).isNull());
     }
 
+    @Test
+    public void cancelWaitingCampaignWithAuth() throws Exception {
+        TestUtil.withAuthenticatedClient(TestUtil.bytesOf("test-ns/"),
+            client -> assertCandidateRemoved(client, waiting -> assertThat(waiting.cancel(false)).isTrue()));
+    }
+
     private void assertCandidateRemoved(Consumer<CompletableFuture<CampaignResponse>> stopWaiting) throws Exception {
+        try (Client client = TestUtil.client(cluster).build()) {
+            assertCandidateRemoved(client, stopWaiting);
+        }
+    }
+
+    private void assertCandidateRemoved(Client client, Consumer<CompletableFuture<CampaignResponse>> stopWaiting)
+        throws Exception {
+        Election election = client.getElectionClient();
+        Lease leases = client.getLeaseClient();
+        KV kv = client.getKVClient();
         ByteSequence electionName = randomByteSequence();
-        long leaderLease = leaseClient.grant(30).get().getID();
-        long waiterLease = leaseClient.grant(30).get().getID();
-        long nextLease = leaseClient.grant(30).get().getID();
+        long leaderLease = leases.grant(30).get().getID();
+        long waiterLease = leases.grant(30).get().getID();
+        long nextLease = leases.grant(30).get().getID();
         try {
-            CampaignResponse leader = electionClient.campaign(electionName, leaderLease, TestUtil.bytesOf("leader"))
+            CampaignResponse leader = election.campaign(electionName, leaderLease, TestUtil.bytesOf("leader"))
                 .get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
-            CompletableFuture<CampaignResponse> waiting = electionClient.campaign(electionName, waiterLease,
+            CompletableFuture<CampaignResponse> waiting = election.campaign(electionName, waiterLease,
                 TestUtil.bytesOf("waiter"));
 
             GetOption prefix = GetOption.builder().isPrefix(true).build();
             await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
-                .until(() -> kvClient.get(electionName, prefix).get().getCount() == 2);
+                .until(() -> kv.get(electionName, prefix).get().getCount() == 2);
             stopWaiting.accept(waiting);
             await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
-                .until(() -> kvClient.get(electionName, prefix).get().getCount() == 1);
+                .until(() -> kv.get(electionName, prefix).get().getCount() == 1);
+            assertThat(election.leader(electionName).get().getKv().getLease()).isEqualTo(leaderLease);
 
-            electionClient.resign(leader.getLeader()).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
-            CampaignResponse next = electionClient.campaign(electionName, nextLease, TestUtil.bytesOf("next"))
+            election.resign(leader.getLeader()).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            CampaignResponse next = election.campaign(electionName, nextLease, TestUtil.bytesOf("next"))
                 .get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
             assertThat(next.getLeader().getLease()).isEqualTo(nextLease);
         } finally {
-            leaseClient.revoke(leaderLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
-            leaseClient.revoke(waiterLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
-            leaseClient.revoke(nextLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            leases.revoke(leaderLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            leases.revoke(waiterLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            leases.revoke(nextLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
         }
     }
 
