@@ -16,15 +16,27 @@
 
 package io.etcd.jetcd.launcher.test;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import io.etcd.jetcd.launcher.Etcd;
 import io.etcd.jetcd.launcher.EtcdCluster;
+import io.etcd.jetcd.launcher.EtcdContainer;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class EtcdClusterStartTest {
+
+    @Test
+    public void testStandaloneContainerWithoutMountByDefault() {
+        String image = System.getenv().getOrDefault("ETCD_IMAGE", Etcd.CONTAINER_IMAGE);
+        try (EtcdContainer container = new EtcdContainer(image, "etcd0", List.of())) {
+            container.start();
+            assertFalse(container.hasDataDirectoryMounted(), "Data directory was mounted");
+        }
+    }
 
     @Test
     public void testStartEtcdWithoutMountByDefault() {
