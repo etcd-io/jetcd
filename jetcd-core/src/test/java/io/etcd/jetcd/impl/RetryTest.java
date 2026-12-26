@@ -17,11 +17,15 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import io.etcd.jetcd.Client;
+import io.etcd.jetcd.common.exception.ErrorCode;
+import io.etcd.jetcd.common.exception.EtcdException;
+import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.test.EtcdConstants;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.grpc.client.InvalidStatusException;
+import io.vertx.grpc.common.GrpcError;
 import io.vertx.grpc.common.GrpcMessageDecoder;
 import io.vertx.grpc.common.GrpcMessageEncoder;
 import io.vertx.grpc.common.GrpcStatus;
@@ -93,8 +97,47 @@ public class RetryTest {
         }
     }
 
+    @Tag("kv")
     @Test
-    void failsOverFromDisconnectedMember() throws Exception {
+    void timedReadRetriesWithTheRemainingDeadlineAndCancelsOnExpiry() throws Exception {
+        var vertx = Vertx.vertx();
+        var first = new CompletableFuture<Long>();
+        var second = new CompletableFuture<Long>();
+        var cancelled = new CompletableFuture<GrpcError>();
+        var range = io.etcd.jetcd.api.KVGrpcClient.Range;
+        ServiceMethod<io.etcd.jetcd.api.RangeRequest, io.etcd.jetcd.api.RangeResponse> method = ServiceMethod.server(
+            range.serviceName(), range.methodName(), range.cardinality(), GrpcMessageEncoder.encoder(),
+            GrpcMessageDecoder.decoder(io.etcd.jetcd.api.RangeRequest.getDefaultInstance()));
+
+        try {
+            var grpcServer = GrpcServer.server(vertx).callHandler(method, request -> request.handler(message -> {
+                if (first.complete(request.timeout())) {
+                    request.response().status(GrpcStatus.UNAVAILABLE).end();
+                } else {
+                    request.errorHandler(cancelled::complete);
+                    second.complete(request.timeout());
+                }
+            }));
+            var server = vertx.createHttpServer().requestHandler(grpcServer).listen(0, EtcdConstants.LOCALHOST)
+                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            var endpoint = "http://" + EtcdConstants.LOCALHOST + ":" + server.actualPort();
+            try (Client client = Client.builder(endpoint).retryDelay(100).retryMaxAttempts(1).build()) {
+                var kv = client.getKVClient();
+                var result = kv.get(bytesOf("key"), GetOption.DEFAULT, 2, TimeUnit.SECONDS);
+                assertThat(second.get(5, TimeUnit.SECONDS)).isPositive().isLessThan(first.get(5, TimeUnit.SECONDS));
+                assertThatThrownBy(() -> result.get(5, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                    .cause().isInstanceOfSatisfying(EtcdException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.DEADLINE_EXCEEDED));
+                assertThat(cancelled.get(5, TimeUnit.SECONDS)).isEqualTo(GrpcError.CANCELLED);
+            }
+        } finally {
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void failsOverFromDisconnectedMember(boolean timed) throws Exception {
         var vertx = Vertx.vertx();
         var rejectedConnections = new AtomicInteger();
         var range = io.etcd.jetcd.api.KVGrpcClient.Range;
@@ -117,8 +160,10 @@ public class RetryTest {
             String baseUrl = "http://" + EtcdConstants.LOCALHOST + ":";
             try (Client client = Client.builder(baseUrl + disconnected.actualPort(), baseUrl + healthy.actualPort())
                 .vertx(vertx).connectTimeout(Duration.ofSeconds(2)).retryDelay(10).retryMaxAttempts(2).build()) {
-                var result = client.getKVClient().get(bytesOf("sample_key")).get(5, TimeUnit.SECONDS);
-                assertThat(result.getHeader().getMemberId()).isEqualTo(42);
+                var kv = client.getKVClient();
+                var key = bytesOf("sample_key");
+                var read = timed ? kv.get(key, GetOption.DEFAULT, 5, TimeUnit.SECONDS) : kv.get(key);
+                assertThat(read.get(5, TimeUnit.SECONDS).getHeader().getMemberId()).isEqualTo(42);
                 assertThat(rejectedConnections).hasValueGreaterThan(0);
             }
         } finally {

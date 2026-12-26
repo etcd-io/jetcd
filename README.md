@@ -47,7 +47,11 @@ try (Client client = Client.builder("http://localhost:2379").build()) {
 
 ### Read timeouts and callbacks
 
-A timed `get` bounds the calling thread's wait. For asynchronous reads,
+Use `kv.get(key, GetOption.DEFAULT, 5, TimeUnit.SECONDS)` to give the read
+one deadline across authentication, retries and the RPC. When it expires,
+jetcd cancels the outstanding read and reports `DEADLINE_EXCEEDED`.
+
+A timed `CompletableFuture.get` bounds the calling thread's wait. For asynchronous reads,
 `orTimeout` completes the future exceptionally when the deadline passes.
 In both cases an in-flight RPC may continue. The builder's `connectTimeout`
 only covers opening a connection.

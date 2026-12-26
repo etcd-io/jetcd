@@ -17,6 +17,7 @@
 package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.KV;
@@ -72,14 +73,19 @@ final class KVClient extends AbstractClient implements KV {
 
     @Override
     public CompletableFuture<GetResponse> get(ByteSequence key, GetOption option) {
+        return execute(io.etcd.jetcd.api.KVGrpcClient.Range, rangeRequest(key, option), responseFactory::newGetResponse, true);
+    }
+
+    @Override
+    public CompletableFuture<GetResponse> get(ByteSequence key, GetOption option, long timeout, TimeUnit unit) {
+        return executeWithDeadline(io.etcd.jetcd.api.KVGrpcClient.Range, rangeRequest(key, option),
+            responseFactory::newGetResponse, true, timeout, requireNonNull(unit, "unit should not be null"));
+    }
+
+    private io.etcd.jetcd.api.RangeRequest rangeRequest(ByteSequence key, GetOption option) {
         requireNonNull(key, "key should not be null");
         requireNonNull(option, "option should not be null");
-
-        return execute(
-            io.etcd.jetcd.api.KVGrpcClient.Range,
-            Requests.mapRangeRequest(key, option, namespace),
-            responseFactory::newGetResponse,
-            true);
+        return Requests.mapRangeRequest(key, option, namespace);
     }
 
     @Override

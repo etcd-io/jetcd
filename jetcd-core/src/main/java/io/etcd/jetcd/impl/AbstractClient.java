@@ -200,6 +200,7 @@ abstract class AbstractClient {
         ServiceMethod<Resp, Req> method,
         Req request,
         Function<Resp, T> resultConvert,
+        boolean retryTransportFailures,
         long timeout,
         TimeUnit unit) {
 
@@ -212,7 +213,7 @@ abstract class AbstractClient {
         } catch (RejectedExecutionException error) {
             return CompletableFuture.failedFuture(error);
         }
-        return executeCancellable(() -> grpcService.auth().request(method), request, resultConvert, false,
+        return executeCancellable(() -> grpcService.auth().request(method), request, resultConvert, retryTransportFailures,
             AbstractClient::convertDeadlineFailure, null, deadline);
     }
 

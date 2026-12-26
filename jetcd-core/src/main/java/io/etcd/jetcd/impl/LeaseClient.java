@@ -86,6 +86,7 @@ final class LeaseClient extends AbstractClient implements Lease {
             io.etcd.jetcd.api.LeaseGrpcClient.LeaseGrant,
             grantRequest(ttl),
             responseFactory::newLeaseGrantResponse,
+            false,
             timeout,
             requireNonNull(unit, "unit should not be null"));
     }

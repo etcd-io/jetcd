@@ -47,8 +47,9 @@ election mutations, compaction, lease revocation
 and default KV writes only retry confirmed rejection, including the two explicit
 `UNAVAILABLE` messages for no address or no connection. If the outcome is
 uncertain, replaying a KV write requires an explicit `autoRetry` opt-in.
-Lease grants retry only after a confirmed token rejection. A timed grant uses one
-deadline for authentication, backoff, and the grant RPC.
+Lease grants retry only after a confirmed token rejection. Timed lease grants and KV
+reads use one deadline for authentication, backoff, and the RPC. Each attempt
+receives only the remaining time.
 
 Unary RPCs retain the server's status and message until the client maps the
 failure. Election calls use the explicit etcd messages for no leader and not
