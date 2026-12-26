@@ -23,6 +23,7 @@ import java.util.function.Consumer;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Watch;
+import io.etcd.jetcd.common.exception.ErrorCode;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.common.exception.Exceptions;
 import io.etcd.jetcd.grpc.GrpcService;
@@ -263,13 +264,6 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler, Watch
         }
 
         switch (responseProcessor.process(response)) {
-            case WatchResponseProcessor.Result.AuthError() -> {
-                if (watchStream.invalidateToken()) {
-                    stateMachine.streamError(toEtcdException(GrpcStatus.CANCELLED));
-                } else {
-                    stateMachine.watchCanceled(toEtcdException(GrpcStatus.PERMISSION_DENIED, response.getCancelReason(), null));
-                }
-            }
             case WatchResponseProcessor.Result.Created(long rev, boolean shouldNotify) -> {
                 // Only a live watch needs an initial revision. Replay can still follow this acknowledgment.
                 if (revision <= 0 && rev > 0) {
@@ -281,8 +275,12 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler, Watch
                     notifyListener(() -> listener.onNext(created));
                 }
             }
-            case WatchResponseProcessor.Result.Canceled(Throwable error) -> {
-                stateMachine.watchCanceled(error);
+            case WatchResponseProcessor.Result.Canceled(EtcdException error) -> {
+                if (error.getErrorCode() == ErrorCode.UNAUTHENTICATED && watchStream.invalidateToken()) {
+                    stateMachine.streamError(error);
+                } else {
+                    stateMachine.watchCanceled(error);
+                }
             }
             case WatchResponseProcessor.Result.Progress progress ->
                 deliver(response, progress.revision() > 0 ? Math.max(revision, progress.revision() + 1) : revision);

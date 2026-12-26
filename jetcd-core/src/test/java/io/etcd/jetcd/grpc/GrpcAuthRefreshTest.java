@@ -35,6 +35,7 @@ import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
 import io.etcd.jetcd.SecureByteSequence;
 import io.etcd.jetcd.common.exception.ClosedClientException;
+import io.etcd.jetcd.common.exception.ErrorCode;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.test.EtcdConstants;
@@ -352,10 +353,33 @@ class GrpcAuthRefreshTest {
     }
 
     @Test
+    void watchPermissionDenialIsTerminalAndKeepsTheToken() throws Exception {
+        try (Client client = builder.build()) {
+            var ready = client.getWatchClient().watchAsync(KEY, response -> {
+            });
+            replyWithToken(next(authCalls), "original");
+            var reason = Errors.PERMISSION_DENIED_ERROR_MESSAGE;
+            await(next(watchCalls).response().write(io.etcd.jetcd.api.WatchResponse.newBuilder()
+                .setCreated(true).setCanceled(true).setCancelReason(reason).build()));
+
+            assertThatThrownBy(() -> ready.get(5, TimeUnit.SECONDS)).cause()
+                .isInstanceOfSatisfying(EtcdException.class, error -> {
+                    assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PERMISSION_DENIED);
+                    assertThat(error).hasMessage(reason);
+                });
+            var get = client.getKVClient().get(KEY);
+            assertThat(replyToRange().token()).isEqualTo("original");
+            get.get(5, TimeUnit.SECONDS);
+            assertThat(authenticationCount).hasValue(1);
+        }
+    }
+
+    @Test
     void watchReconnectOnlyInvalidatesItsOwnAuthentication() throws Exception {
+        BlockingQueue<Throwable> errors = new LinkedBlockingQueue<>();
         try (Client client = builder.build();
             var watcher = client.getWatchClient().watch(KEY, response -> {
-            })) {
+            }, errors::add)) {
             replyWithToken(next(authCalls), "original");
             var watch = next(watchCalls);
             assertThat(watch.token()).isEqualTo("original");
@@ -372,6 +396,10 @@ class GrpcAuthRefreshTest {
             var canceled = io.etcd.jetcd.api.WatchResponse.newBuilder()
                 .setCreated(true).setCanceled(true).setCancelReason(Errors.INVALID_AUTH_TOKEN_ERROR_MESSAGE).build();
             await(watch.response().write(canceled));
+            assertThat(next(errors)).isInstanceOfSatisfying(EtcdException.class, error -> {
+                assertThat(error.getErrorCode()).isEqualTo(ErrorCode.UNAUTHENTICATED);
+                assertThat(error).hasMessage(Errors.INVALID_AUTH_TOKEN_ERROR_MESSAGE);
+            });
             var reconnected = next(watchCalls);
             assertThat(reconnected.token()).isEqualTo("replacement");
 

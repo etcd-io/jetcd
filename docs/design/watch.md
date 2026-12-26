@@ -88,4 +88,6 @@ Closing the watcher or the watch client cancels pending retries.
 Set `withRequireLeader(true)` to send the etcd `hasleader` header on the
 original and replacement streams. This lets etcd signal loss of leadership so
 the client can retry instead of remaining attached to an isolated member.
-Authentication errors invalidate the token used by that watch before reconnecting.
+When etcd cancels watch creation, the listener receives the server's reason.
+An invalid managed token triggers a refresh and reconnect. A permission denial
+closes the watch without invalidating the token.

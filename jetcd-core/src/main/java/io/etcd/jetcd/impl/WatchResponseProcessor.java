@@ -36,12 +36,6 @@ final class WatchResponseProcessor {
     sealed interface Result {
 
         /**
-         * Authentication error - requires token refresh and reconnect.
-         */
-        record AuthError() implements Result {
-        }
-
-        /**
          * Watch was created successfully.
          */
         record Created(long revision, boolean shouldNotify) implements Result {
@@ -50,7 +44,7 @@ final class WatchResponseProcessor {
         /**
          * Watch was canceled - includes error details.
          */
-        record Canceled(Throwable error) implements Result {
+        record Canceled(EtcdException error) implements Result {
         }
 
         /**
@@ -88,9 +82,6 @@ final class WatchResponseProcessor {
      */
     Result process(io.etcd.jetcd.api.WatchResponse response) {
         if (response.getCanceled()) {
-            if (response.getCreated() && Errors.isAuthenticationError(response.getCancelReason())) {
-                return new Result.AuthError();
-            }
             return new Result.Canceled(cancellationError(response));
         }
 
@@ -122,6 +113,12 @@ final class WatchResponseProcessor {
         }
 
         String reason = response.getCancelReason();
+        if (response.getCreated() && Errors.isPermissionDenied(reason)) {
+            return EtcdExceptionFactory.newEtcdException(ErrorCode.PERMISSION_DENIED, reason);
+        }
+        if (response.getCreated() && Errors.isInvalidAuthToken(reason)) {
+            return EtcdExceptionFactory.newEtcdException(ErrorCode.UNAUTHENTICATED, reason);
+        }
         if (reason.isEmpty()) {
             return EtcdExceptionFactory.newEtcdException(ErrorCode.OUT_OF_RANGE,
                 "etcdserver: mvcc: required revision is a future revision");

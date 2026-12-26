@@ -25,6 +25,7 @@ import io.etcd.jetcd.api.KeyValue;
 import io.etcd.jetcd.api.ResponseHeader;
 import io.etcd.jetcd.api.WatchResponse;
 import io.etcd.jetcd.common.exception.CompactedException;
+import io.etcd.jetcd.common.exception.ErrorCode;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.support.Errors;
@@ -246,7 +247,8 @@ class WatchResponseProcessorTest {
 
         WatchResponseProcessor.Result result = processorWithNotifications.process(response);
 
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.AuthError.class);
+        assertThat(result).isInstanceOfSatisfying(WatchResponseProcessor.Result.Canceled.class,
+            canceled -> assertThat(canceled.error().getErrorCode()).isEqualTo(ErrorCode.PERMISSION_DENIED));
     }
 
     @Test
@@ -255,7 +257,8 @@ class WatchResponseProcessorTest {
 
         WatchResponseProcessor.Result result = processorWithNotifications.process(response);
 
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.AuthError.class);
+        assertThat(result).isInstanceOfSatisfying(WatchResponseProcessor.Result.Canceled.class,
+            canceled -> assertThat(canceled.error().getErrorCode()).isEqualTo(ErrorCode.UNAUTHENTICATED));
     }
 
     @Test
@@ -283,7 +286,6 @@ class WatchResponseProcessorTest {
 
         WatchResponseProcessor.Result result = processorWithNotifications.process(response);
 
-        assertThat(result).isNotInstanceOf(WatchResponseProcessor.Result.AuthError.class);
         assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Created.class);
     }
 
@@ -354,8 +356,8 @@ class WatchResponseProcessorTest {
 
         WatchResponseProcessor.Result result = processorWithNotifications.process(response);
 
-        // Auth error check happens before created check
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.AuthError.class);
+        assertThat(result).isInstanceOfSatisfying(WatchResponseProcessor.Result.Canceled.class,
+            canceled -> assertThat(canceled.error()).hasMessage(Errors.PERMISSION_DENIED_ERROR_MESSAGE));
     }
 
     @Test
