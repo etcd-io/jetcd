@@ -82,8 +82,14 @@ final class TcpProxy implements AutoCloseable {
         this.closed = true;
 
         TestUtil.closeQuietly(serverSocket);
+        disconnect();
+    }
+
+    /** Closes current connections while allowing the client to reconnect to the same server. */
+    void disconnect() {
         synchronized (openSockets) {
             openSockets.forEach(TestUtil::closeQuietly);
+            openSockets.clear();
         }
     }
 
