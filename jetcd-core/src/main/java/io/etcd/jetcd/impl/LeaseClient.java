@@ -102,7 +102,7 @@ final class LeaseClient extends AbstractClient implements Lease {
                 .setID(leaseId)
                 .build(),
             responseFactory::newLeaseRevokeResponse,
-            true);
+            false);
     }
 
     @Override

@@ -117,7 +117,7 @@ final class ElectionClient extends AbstractClient implements Election {
             io.etcd.jetcd.api.ElectionGrpcClient.Leader,
             request,
             responseFactory::newLeaderResponse,
-            false,
+            true,
             ElectionClient::convertException);
     }
 

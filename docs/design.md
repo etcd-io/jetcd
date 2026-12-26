@@ -42,9 +42,11 @@ Retry policies use exponential backoff and can be configured per client. Concurr
 requests share one authentication call per client. An authentication failure
 invalidates the cached token only if the failing request used that cache entry.
 Unary calls use etcd's gRPC status and message to identify invalid tokens and stale
-auth revisions. Only calls eligible for transport retries can be repeated after
-`UNAVAILABLE` or a connection failure. KV writes require an explicit `autoRetry`
-opt-in for those retries.
+auth revisions. Reads, including leader lookups, can retry transport failures. Lock and
+election mutations, compaction, lease revocation
+and default KV writes only retry confirmed rejection, including the two explicit
+`UNAVAILABLE` messages for no address or no connection. If the outcome is
+uncertain, replaying a KV write requires an explicit `autoRetry` opt-in.
 Lease grants retry only after a confirmed token rejection. A timed grant uses one
 deadline for authentication, backoff, and the grant RPC.
 

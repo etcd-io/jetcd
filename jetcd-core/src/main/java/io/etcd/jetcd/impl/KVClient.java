@@ -116,7 +116,7 @@ final class KVClient extends AbstractClient implements KV {
             io.etcd.jetcd.api.KVGrpcClient.Compact,
             request,
             responseFactory::newCompactResponse,
-            true);
+            false);
     }
 
     @Override

@@ -53,7 +53,7 @@ final class LockClient extends AbstractClient implements Lock {
             () -> grpc().auth().request(io.etcd.jetcd.api.lock.LockGrpcClient.Lock),
             request,
             responseFactory::newLockResponse,
-            true,
+            false,
             AbstractClient::originalFailure,
             response -> unlock(response.getKey()));
     }
@@ -106,6 +106,6 @@ final class LockClient extends AbstractClient implements Lock {
             io.etcd.jetcd.api.lock.LockGrpcClient.Unlock,
             request,
             responseFactory::newUnlockResponse,
-            true);
+            false);
     }
 }

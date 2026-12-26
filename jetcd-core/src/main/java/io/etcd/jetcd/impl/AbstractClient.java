@@ -76,7 +76,7 @@ abstract class AbstractClient {
      */
     protected <S> RetryPolicy<S> createRetryPolicy(boolean retryTransportFailures) {
         RetryPolicyBuilder<S> policy = RetryPolicy.<S> builder()
-            .handleIf(error -> (error instanceof GrpcResponseException failure && failure.tokenRejected)
+            .handleIf(error -> (error instanceof GrpcResponseException failure && failure.rejectedBeforeExecution)
                 || (retryTransportFailures && isTransportFailure(originalFailure(error))))
             .withMaxRetries(grpcService.builder().retryMaxAttempts())
             .withBackoff(
@@ -328,7 +328,12 @@ abstract class AbstractClient {
                     String messageFromServer = response.statusMessage();
                     boolean tokenRejected = Errors.isRefreshableAuthError(status.actualStatus(), messageFromServer)
                         && authenticated.invalidateToken();
-                    return Future.failedFuture(new GrpcResponseException(status, messageFromServer, tokenRejected));
+                    boolean noEndpoint = !(message instanceof io.etcd.jetcd.api.LeaseGrantRequest)
+                        && status.actualStatus() == GrpcStatus.UNAVAILABLE
+                        && ("there is no address available".equals(messageFromServer)
+                            || "there is no connection available".equals(messageFromServer));
+                    return Future
+                        .failedFuture(new GrpcResponseException(status, messageFromServer, tokenRejected || noEndpoint));
                 }
                 return Future.failedFuture(error);
             }));
@@ -349,13 +354,13 @@ abstract class AbstractClient {
     protected static final class GrpcResponseException extends RuntimeException {
         /** The status reported by the server. */
         private final GrpcStatus status;
-        /** Whether the server rejected a managed token before executing the request. */
-        private final boolean tokenRejected;
+        /** Whether the request was rejected before execution. */
+        private final boolean rejectedBeforeExecution;
 
-        private GrpcResponseException(InvalidStatusException cause, String message, boolean tokenRejected) {
+        private GrpcResponseException(InvalidStatusException cause, String message, boolean rejectedBeforeExecution) {
             super(message, cause, false, false);
             this.status = cause.actualStatus();
-            this.tokenRejected = tokenRejected;
+            this.rejectedBeforeExecution = rejectedBeforeExecution;
         }
 
         GrpcStatus status() {

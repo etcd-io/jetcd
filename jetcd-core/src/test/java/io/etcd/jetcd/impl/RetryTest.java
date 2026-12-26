@@ -39,12 +39,16 @@ public class RetryTest {
     @Tag("kv")
     @ParameterizedTest
     @CsvSource({
-            "UNAVAILABLE, true, true",
-            "UNAVAILABLE, false, false",
-            "UNKNOWN, false, false",
-            "INVALID_ARGUMENT, true, false"
+            "UNAVAILABLE, true, true,",
+            "UNAVAILABLE, false, false,",
+            "UNAVAILABLE, false, true, there is no address available",
+            "UNAVAILABLE, false, true, there is no connection available",
+            "UNAVAILABLE, false, false, unexpected disconnect",
+            "UNKNOWN, false, false, there is no connection available",
+            "INVALID_ARGUMENT, true, false,"
     })
-    void retriesPutOnlyForAnEligibleFailure(GrpcStatus status, boolean autoRetry, boolean expectRetry) throws Exception {
+    void retriesPutOnlyForAnEligibleFailure(GrpcStatus status, boolean autoRetry, boolean expectRetry, String description)
+        throws Exception {
         var vertx = Vertx.vertx();
         var requests = new ConcurrentLinkedQueue<io.etcd.jetcd.api.PutRequest>();
         var put = io.etcd.jetcd.api.KVGrpcClient.Put;
@@ -56,6 +60,9 @@ public class RetryTest {
             var grpcServer = GrpcServer.server(vertx).callHandler(method, request -> request.handler(message -> {
                 requests.add(message);
                 if (requests.size() == 1) {
+                    if (description != null) {
+                        request.response().statusMessage(description);
+                    }
                     request.response().status(status).end();
                 } else {
                     request.response().end(io.etcd.jetcd.api.PutResponse.newBuilder()
