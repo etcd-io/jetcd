@@ -44,14 +44,14 @@ import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.toEtcdExceptio
  * Uses WatchStateMachine for lifecycle management, WatchStream for gRPC stream handling,
  * and WatchReconnectionManager for retry logic with exponential backoff.
  */
-final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
+final class WatchConnection implements Watch.Watcher, WatchStream.Handler, WatchStateMachine.Handler {
     private final ByteSequence key;
     private final ByteSequence namespace;
     private final WatchOption option;
     private final Watch.Listener listener;
     private final GrpcService grpcService;
     private final CompletableFuture<Context> ownerContext;
-    private final Consumer<WatchConnection> onClose;
+    private final Consumer<WatchConnection> removeWatcher;
     private final WatchResponseProcessor responseProcessor;
     private final WatchStateMachine stateMachine;
     private final CompletableFuture<Void> readyFuture = new CompletableFuture<>();
@@ -76,7 +76,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
         WatchOption option,
         Watch.Listener listener,
         GrpcService grpcService,
-        Consumer<WatchConnection> onClose) {
+        Consumer<WatchConnection> removeWatcher) {
 
         this.key = key;
         this.namespace = namespace;
@@ -90,44 +90,9 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
         this.ownerContext = callerContext.isEventLoopContext()
             ? CompletableFuture.completedFuture(callerContext)
             : CompletableFuture.supplyAsync(vertx::getOrCreateContext);
-        this.onClose = onClose;
+        this.removeWatcher = removeWatcher;
         this.responseProcessor = new WatchResponseProcessor(option);
-        this.stateMachine = new WatchStateMachine(new WatchStateMachine.Handler() {
-            @Override
-            public void onConnect() {
-                handleConnect();
-            }
-
-            @Override
-            public void onSubscribe() {
-                handleSubscribe();
-            }
-
-            @Override
-            public void onReady() {
-                handleReady();
-            }
-
-            @Override
-            public void onReconnect() {
-                handleReconnect();
-            }
-
-            @Override
-            public void onClose() {
-                handleClose();
-            }
-
-            @Override
-            public void onError(Throwable error) {
-                handleError(error);
-            }
-
-            @Override
-            public void onStateChange(WatchState oldState, WatchState newState) {
-                notifyListener(() -> listener.onStateChange(oldState, newState));
-            }
-        });
+        this.stateMachine = new WatchStateMachine(this);
     }
 
     void start() {
@@ -196,26 +161,29 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
             readyFuture.completeExceptionally(error);
             closeFuture.completeExceptionally(error);
             callbacksClosed.completeExceptionally(error);
-            onClose.accept(this);
+            removeWatcher.accept(this);
             return null;
         });
     }
 
-    // State machine handlers
+    // WatchStateMachine.Handler implementation
 
-    private void handleConnect() {
+    @Override
+    public void onConnect() {
         watchStream = new WatchStream(grpcService, context, this);
         watchStream.connect(option.withRequireLeader());
     }
 
-    private void handleSubscribe() {
+    @Override
+    public void onSubscribe() {
         WatchStream stream = watchStream;
         if (stream != null) {
             stream.send(WatchRequestFactory.createRequest(key, namespace, option, revision));
         }
     }
 
-    private void handleReady() {
+    @Override
+    public void onReady() {
         if (subscription != null) {
             subscription.complete(null);
             subscription = null;
@@ -232,7 +200,8 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
         }
     }
 
-    private void handleReconnect() {
+    @Override
+    public void onReconnect() {
         var ignored = disconnect();
         if (subscription != null) {
             var failed = subscription;
@@ -245,7 +214,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
         reconnectionManager.attemptReconnection(this::resubscribe, new WatchReconnectionManager.ReconnectionCallback() {
             @Override
             public void onReconnectSucceeded() {
-                // handleReady already transitioned the watcher to Watching.
+                // The watch is already active when the subscription completes.
             }
 
             @Override
@@ -268,7 +237,8 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
         return attempt;
     }
 
-    private void handleClose() {
+    @Override
+    public void onClose() {
         reconnectionManager.cancelReconnection();
         if (subscription != null) {
             subscription.cancel(false);
@@ -278,14 +248,15 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
         readyFuture.completeExceptionally(newClosedWatchClientException());
         disconnect().onComplete(result -> context.runOnContext(ignored -> {
             notifyListener(listener::onCompleted, () -> {
-                Exceptions.quietly(() -> onClose.accept(this));
+                Exceptions.quietly(() -> removeWatcher.accept(this));
                 callbacksClosed.complete(null);
             });
             closeFuture.complete(null);
         }));
     }
 
-    private void handleError(Throwable error) {
+    @Override
+    public void onError(Throwable error) {
         EtcdException etcdException = toEtcdException(error);
         notifyListener(() -> listener.onError(etcdException));
         if (stateMachine.isClosed()) {
@@ -293,6 +264,11 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
         } else {
             streamFailure = error;
         }
+    }
+
+    @Override
+    public void onStateChange(WatchState oldState, WatchState newState) {
+        notifyListener(() -> listener.onStateChange(oldState, newState));
     }
 
     // WatchStream.Handler implementation
@@ -336,12 +312,12 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
     }
 
     @Override
-    public void onEnd() {
+    public void onStreamEnd() {
         stateMachine.streamEnded();
     }
 
     @Override
-    public void onError(Throwable error) {
+    public void onStreamError(Throwable error) {
         if (error instanceof MessageSizeOverflowException) {
             stateMachine.watchCanceled(toEtcdException(GrpcStatus.RESOURCE_EXHAUSTED, error.getMessage(), error));
         } else if (error instanceof InvalidStatusException failure) {

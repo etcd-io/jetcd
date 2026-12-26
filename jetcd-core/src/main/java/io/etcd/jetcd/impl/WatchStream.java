@@ -40,9 +40,9 @@ final class WatchStream {
     interface Handler {
         void onMessage(WatchResponse response);
 
-        void onEnd();
+        void onStreamEnd();
 
-        void onError(Throwable error);
+        void onStreamError(Throwable error);
 
         void onWriteStreamReady();
 
@@ -105,7 +105,7 @@ final class WatchStream {
         response = stream;
         GrpcStatus status = stream.status();
         if (status != null && status != GrpcStatus.OK) {
-            handler.onError(new InvalidStatusException(GrpcStatus.OK, status));
+            handler.onStreamError(new InvalidStatusException(GrpcStatus.OK, status));
             return;
         }
 
@@ -115,9 +115,9 @@ final class WatchStream {
             if (!disconnected) {
                 var finalStatus = stream.status();
                 if (finalStatus != null && finalStatus != GrpcStatus.OK) {
-                    handler.onError(new InvalidStatusException(GrpcStatus.OK, finalStatus));
+                    handler.onStreamError(new InvalidStatusException(GrpcStatus.OK, finalStatus));
                 } else {
-                    handler.onEnd();
+                    handler.onStreamEnd();
                 }
             }
         }));
@@ -161,7 +161,7 @@ final class WatchStream {
     private void reportError(Throwable error) {
         context.runOnContext(v -> {
             if (!disconnected) {
-                handler.onError(error);
+                handler.onStreamError(error);
             }
         });
     }
