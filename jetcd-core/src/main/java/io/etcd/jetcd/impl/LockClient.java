@@ -58,7 +58,7 @@ final class LockClient extends AbstractClient implements Lock {
         return executeCancellable(
             () -> grpc().auth().request(io.etcd.jetcd.api.lock.LockGrpcClient.Lock),
             request,
-            responseFactory::newLockResponse,
+            response -> new LockResponse(response, namespace),
             false,
             AbstractClient::originalFailure,
             response -> unlock(response.getKey()),
@@ -109,9 +109,9 @@ final class LockClient extends AbstractClient implements Lock {
                     throw new LockAlreadyHeldException();
                 }
             }
-            var lock = responseFactory.newLockResponse(io.etcd.jetcd.api.lock.LockResponse.newBuilder()
-                .setKey(key).setHeader(response.getHeader()).build());
-            return new Acquisition(lock, response.getSucceeded());
+            var grant = io.etcd.jetcd.api.lock.LockResponse.newBuilder()
+                .setKey(key).setHeader(response.getHeader()).build();
+            return new Acquisition(new LockResponse(grant, namespace), response.getSucceeded());
         }, false);
         var unused = attempt.whenComplete((grant, error) -> {
             if (error != null) {
@@ -144,7 +144,7 @@ final class LockClient extends AbstractClient implements Lock {
         return execute(
             io.etcd.jetcd.api.lock.LockGrpcClient.Unlock,
             request,
-            responseFactory::newUnlockResponse,
+            UnlockResponse::new,
             false);
     }
 }

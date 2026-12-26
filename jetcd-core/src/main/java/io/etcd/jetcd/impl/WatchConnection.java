@@ -28,7 +28,6 @@ import io.etcd.jetcd.common.exception.Exceptions;
 import io.etcd.jetcd.grpc.GrpcService;
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.support.Errors;
-import io.etcd.jetcd.support.Responses;
 import io.etcd.jetcd.watch.WatchResponse;
 import io.etcd.jetcd.watch.WatchState;
 import io.vertx.core.Context;
@@ -55,7 +54,6 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
     private final Consumer<WatchConnection> onClose;
     private final WatchResponseProcessor responseProcessor;
     private final WatchStateMachine stateMachine;
-    private final Responses.Namespaced responseFactory;
     private final CompletableFuture<Void> readyFuture = new CompletableFuture<>();
     private final CompletableFuture<Void> closeFuture = new CompletableFuture<>();
     private final CompletableFuture<Void> callbacksClosed = new CompletableFuture<>();
@@ -94,7 +92,6 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
             : CompletableFuture.supplyAsync(vertx::getOrCreateContext);
         this.onClose = onClose;
         this.responseProcessor = new WatchResponseProcessor(option);
-        this.responseFactory = Responses.namespaced(namespace);
         this.stateMachine = new WatchStateMachine(new WatchStateMachine.Handler() {
             @Override
             public void onConnect() {
@@ -337,7 +334,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
                 }
                 stateMachine.watchCreated();
                 if (shouldNotify) {
-                    WatchResponse created = responseFactory.newWatchResponse(response);
+                    WatchResponse created = new WatchResponse(response, namespace);
                     notifyListener(() -> listener.onNext(created));
                 }
             }
@@ -400,7 +397,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
     }
 
     private void deliver(io.etcd.jetcd.api.WatchResponse response, long nextRevision) {
-        WatchResponse value = responseFactory.newWatchResponse(response);
+        WatchResponse value = new WatchResponse(response, namespace);
         notifyListener(() -> listener.onNext(value), () -> revision = nextRevision);
     }
 

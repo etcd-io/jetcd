@@ -37,7 +37,6 @@ import io.etcd.jetcd.common.vertx.Failsafe;
 import io.etcd.jetcd.grpc.GrpcAuth.AuthenticatedRequest;
 import io.etcd.jetcd.grpc.GrpcService;
 import io.etcd.jetcd.support.Errors;
-import io.etcd.jetcd.support.Responses;
 import io.vertx.core.Future;
 import io.vertx.core.Timer;
 import io.vertx.core.VertxException;
@@ -58,11 +57,9 @@ import dev.failsafe.RetryPolicyBuilder;
 abstract class AbstractClient {
     private static final Logger LOG = LoggerFactory.getLogger(AbstractClient.class);
     private final GrpcService grpcService;
-    protected final Responses.Namespaced responseFactory;
 
     protected AbstractClient(GrpcService grpcService) {
         this.grpcService = grpcService;
-        this.responseFactory = Responses.namespaced(grpcService.getNamespace());
     }
 
     protected GrpcService grpc() {

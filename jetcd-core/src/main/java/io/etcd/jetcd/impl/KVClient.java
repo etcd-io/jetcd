@@ -27,6 +27,7 @@ import io.etcd.jetcd.kv.CompactResponse;
 import io.etcd.jetcd.kv.DeleteResponse;
 import io.etcd.jetcd.kv.GetResponse;
 import io.etcd.jetcd.kv.PutResponse;
+import io.etcd.jetcd.kv.TxnResponse;
 import io.etcd.jetcd.op.TxnImpl;
 import io.etcd.jetcd.options.CompactOption;
 import io.etcd.jetcd.options.DeleteOption;
@@ -62,7 +63,7 @@ final class KVClient extends AbstractClient implements KV {
         return execute(
             io.etcd.jetcd.api.KVGrpcClient.Put,
             Requests.mapPutRequest(key, value, option, namespace),
-            responseFactory::newPutResponse,
+            response -> new PutResponse(response, namespace),
             option.autoRetry());
     }
 
@@ -73,13 +74,14 @@ final class KVClient extends AbstractClient implements KV {
 
     @Override
     public CompletableFuture<GetResponse> get(ByteSequence key, GetOption option) {
-        return execute(io.etcd.jetcd.api.KVGrpcClient.Range, rangeRequest(key, option), responseFactory::newGetResponse, true);
+        return execute(io.etcd.jetcd.api.KVGrpcClient.Range, rangeRequest(key, option),
+            response -> new GetResponse(response, namespace), true);
     }
 
     @Override
     public CompletableFuture<GetResponse> get(ByteSequence key, GetOption option, long timeout, TimeUnit unit) {
         return executeWithDeadline(io.etcd.jetcd.api.KVGrpcClient.Range, rangeRequest(key, option),
-            responseFactory::newGetResponse, true, timeout, requireNonNull(unit, "unit should not be null"));
+            response -> new GetResponse(response, namespace), true, timeout, requireNonNull(unit, "unit should not be null"));
     }
 
     private io.etcd.jetcd.api.RangeRequest rangeRequest(ByteSequence key, GetOption option) {
@@ -101,7 +103,7 @@ final class KVClient extends AbstractClient implements KV {
         return execute(
             io.etcd.jetcd.api.KVGrpcClient.DeleteRange,
             Requests.mapDeleteRequest(key, option, namespace),
-            responseFactory::newDeleteResponse,
+            response -> new DeleteResponse(response, namespace),
             option.autoRetry());
     }
 
@@ -121,7 +123,7 @@ final class KVClient extends AbstractClient implements KV {
         return execute(
             io.etcd.jetcd.api.KVGrpcClient.Compact,
             request,
-            responseFactory::newCompactResponse,
+            CompactResponse::new,
             false);
     }
 
@@ -136,7 +138,7 @@ final class KVClient extends AbstractClient implements KV {
             request -> execute(
                 io.etcd.jetcd.api.KVGrpcClient.Txn,
                 request,
-                responseFactory::newTxnResponse,
+                response -> new TxnResponse(response, namespace),
                 option.autoRetry()),
             namespace);
     }

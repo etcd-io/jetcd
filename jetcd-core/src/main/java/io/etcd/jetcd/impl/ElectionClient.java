@@ -75,7 +75,7 @@ final class ElectionClient extends AbstractClient implements Election {
         return executeCancellable(
             () -> grpc().auth().request(io.etcd.jetcd.api.ElectionGrpcClient.Campaign),
             request,
-            responseFactory::newCampaignResponse,
+            CampaignResponse::new,
             false,
             ElectionClient::convertException,
             response -> resign(response.getLeader()),
@@ -101,7 +101,7 @@ final class ElectionClient extends AbstractClient implements Election {
         return execute(
             io.etcd.jetcd.api.ElectionGrpcClient.Proclaim,
             request,
-            responseFactory::newProclaimResponse,
+            ProclaimResponse::new,
             false,
             ElectionClient::convertException);
     }
@@ -117,7 +117,7 @@ final class ElectionClient extends AbstractClient implements Election {
         return execute(
             io.etcd.jetcd.api.ElectionGrpcClient.Leader,
             request,
-            responseFactory::newLeaderResponse,
+            response -> new LeaderResponse(response, namespace),
             true,
             ElectionClient::convertException);
     }
@@ -179,7 +179,7 @@ final class ElectionClient extends AbstractClient implements Election {
                     return ServerStreamingCall.consume(stream, request, value -> {
                         synchronized (callbacks) {
                             if (!end.future().isComplete()) {
-                                listener.onNext(responseFactory.newLeaderResponse(value));
+                                listener.onNext(new LeaderResponse(value, namespace));
                             }
                         }
                     });
@@ -218,7 +218,7 @@ final class ElectionClient extends AbstractClient implements Election {
         return execute(
             io.etcd.jetcd.api.ElectionGrpcClient.Resign,
             request,
-            responseFactory::newResignResponse,
+            ResignResponse::new,
             false,
             ElectionClient::convertException);
     }

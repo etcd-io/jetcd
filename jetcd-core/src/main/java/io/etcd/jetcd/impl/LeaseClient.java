@@ -76,7 +76,7 @@ final class LeaseClient extends AbstractClient implements Lease {
         return execute(
             io.etcd.jetcd.api.LeaseGrpcClient.LeaseGrant,
             grantRequest(ttl),
-            responseFactory::newLeaseGrantResponse,
+            LeaseGrantResponse::new,
             false);
     }
 
@@ -85,7 +85,7 @@ final class LeaseClient extends AbstractClient implements Lease {
         return executeWithDeadline(
             io.etcd.jetcd.api.LeaseGrpcClient.LeaseGrant,
             grantRequest(ttl),
-            responseFactory::newLeaseGrantResponse,
+            LeaseGrantResponse::new,
             false,
             timeout,
             requireNonNull(unit, "unit should not be null"));
@@ -102,7 +102,7 @@ final class LeaseClient extends AbstractClient implements Lease {
             io.etcd.jetcd.api.LeaseRevokeRequest.newBuilder()
                 .setID(leaseId)
                 .build(),
-            responseFactory::newLeaseRevokeResponse,
+            LeaseRevokeResponse::new,
             false);
     }
 
@@ -118,7 +118,7 @@ final class LeaseClient extends AbstractClient implements Lease {
         return execute(
             io.etcd.jetcd.api.LeaseGrpcClient.LeaseTimeToLive,
             leaseTimeToLiveRequest,
-            responseFactory::newLeaseTimeToLiveResponse,
+            LeaseTimeToLiveResponse::new,
             true);
     }
 
