@@ -6,17 +6,25 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.KV;
+import io.etcd.jetcd.SecureByteSequence;
 import io.etcd.jetcd.auth.Permission;
+import io.etcd.jetcd.common.vertx.Ssl;
 import io.etcd.jetcd.impl.TestUtil;
 import io.etcd.jetcd.kv.GetResponse;
+import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
+
+import static org.awaitility.Awaitility.await;
 
 @Timeout(value = 30)
 public class AuthTokenRefreshTest {
@@ -38,37 +46,65 @@ public class AuthTokenRefreshTest {
 
     @Test
     public void testTokenIsRefreshedWhenRevisionsIsOld() throws Exception {
-        setUpEnvironment();
+        try (Client authClient = createAuthClient()) {
+            KV kvClient = authClient.getKVClient();
+            kvClient.put(key, TestUtil.randomByteSequence()).get(5, TimeUnit.SECONDS);
 
-        Client authClient = createAuthClient();
-        KV kvClient = authClient.getKVClient();
+            // Adding a role advances the auth revision and invalidates the cached JWT.
+            authClient.getAuthClient().roleAdd(TestUtil.bytesOf("newRole")).get(5, TimeUnit.SECONDS);
 
-        ByteSequence value = TestUtil.randomByteSequence();
-        kvClient.put(key, value).get(1, TimeUnit.SECONDS);
+            // The default put can retry after etcd confirms it rejected the stale token.
+            ByteSequence replacement = TestUtil.randomByteSequence();
+            kvClient.put(key, replacement).get(5, TimeUnit.SECONDS);
 
-        //read the created key to generate a new jwt token
-        GetResponse getResponse = kvClient.get(key).get(1, TimeUnit.SECONDS);
-        Assertions.assertEquals(1, getResponse.getKvs().size());
-        Assertions.assertEquals(key, getResponse.getKvs().get(0).getKey());
-        Assertions.assertEquals(value, getResponse.getKvs().get(0).getValue());
-
-        //update auth database revision by adding a new role thus invalidating existing token of the kv client
-        authClient.getAuthClient().roleAdd(TestUtil.bytesOf("newRole")).get(1, TimeUnit.SECONDS);
-
-        //kv client should automatically refresh the old token and read the key
-        getResponse = kvClient.get(key).get(1, TimeUnit.SECONDS);
-
-        Assertions.assertEquals(1, getResponse.getKvs().size());
-        Assertions.assertEquals(key, getResponse.getKvs().get(0).getKey());
-        Assertions.assertEquals(value, getResponse.getKvs().get(0).getValue());
+            GetResponse getResponse = kvClient.get(key).get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(1, getResponse.getKvs().size());
+            Assertions.assertEquals(key, getResponse.getKvs().get(0).getKey());
+            Assertions.assertEquals(replacement, getResponse.getKvs().get(0).getValue());
+        }
     }
 
-    private void setUpEnvironment() throws Exception {
-        final File caFile = new File(Objects.requireNonNull(getClass().getResource("/ssl/cert/ca.pem")).toURI());
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void removesCancelledAuthenticatedWaiter(boolean election) throws Exception {
+        try (Client client = createAuthClient()) {
+            var name = TestUtil.randomByteSequence();
+            var prefix = name.concat(ByteSequence.NAMESPACE_DELIMITER);
+            var range = GetOption.builder().isPrefix(true).build();
+            var leases = client.getLeaseClient();
+            long owner = leases.grant(60).get(5, TimeUnit.SECONDS).getID();
+            long waiter = leases.grant(60).get(5, TimeUnit.SECONDS).getID();
+            try {
+                var kv = client.getKVClient();
+                if (election) {
+                    client.getElectionClient().campaign(name, owner, key).get(5, TimeUnit.SECONDS);
+                } else {
+                    client.getLockClient().lock(name, owner).get(5, TimeUnit.SECONDS);
+                }
+                var queued = election ? client.getElectionClient().campaign(name, waiter, keyEnd)
+                    : client.getLockClient().lock(name, waiter);
+                await().atMost(5, TimeUnit.SECONDS).until(() -> kv.get(prefix, range).get().getKvs().size() == 2);
+                Assertions.assertTrue(queued.cancel(false));
+                await().atMost(5, TimeUnit.SECONDS).until(() -> {
+                    var keys = kv.get(prefix, range).get().getKvs();
+                    return keys.size() == 1 && keys.getFirst().getLease() == owner;
+                });
+                Assertions.assertTrue(leases.keepAliveOnce(waiter).get(5, TimeUnit.SECONDS).getTTL() > 0);
+            } finally {
+                leases.revoke(waiter).get(5, TimeUnit.SECONDS);
+                leases.revoke(owner).get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @BeforeAll
+    static void setUpEnvironment() throws Exception {
+        final File caFile = new File(
+            Objects.requireNonNull(AuthTokenRefreshTest.class.getResource("/ssl/cert/ca.pem")).toURI());
 
         Client client = TestUtil.client(cluster)
-            .authority("etcd0")
-            .sslContext(b -> b.trustManager(caFile))
+            .httpClientOptions(Ssl.withTrustManager(caFile)
+                .andThen(options -> options.setVerifyHost(false)))
             .build();
 
         // enable authentication to enforce usage of access token
@@ -84,13 +120,14 @@ public class AuthTokenRefreshTest {
     }
 
     private Client createAuthClient() throws Exception {
-        final File caFile = new File(Objects.requireNonNull(getClass().getResource("/ssl/cert/ca.pem")).toURI());
+        final File caFile = new File(
+            Objects.requireNonNull(AuthTokenRefreshTest.class.getResource("/ssl/cert/ca.pem")).toURI());
 
         return TestUtil.client(cluster)
-            .user(user)
-            .password(password)
-            .authority("etcd0")
-            .sslContext(b -> b.trustManager(caFile))
+            .user(SecureByteSequence.from(user.getBytes()))
+            .password(SecureByteSequence.from(password.getBytes()))
+            .httpClientOptions(Ssl.withTrustManager(caFile)
+                .andThen(options -> options.setVerifyHost(false)))
             .build();
     }
 

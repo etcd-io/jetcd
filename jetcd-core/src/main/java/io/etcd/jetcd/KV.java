@@ -17,6 +17,7 @@
 package io.etcd.jetcd;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import io.etcd.jetcd.kv.CompactResponse;
 import io.etcd.jetcd.kv.DeleteResponse;
@@ -54,7 +55,9 @@ public interface KV extends CloseableClient {
     CompletableFuture<PutResponse> put(ByteSequence key, ByteSequence value, PutOption option);
 
     /**
-     * retrieve value for the given key.
+     * Retrieve the value for the given key. Use a timed {@code CompletableFuture.get} to bound
+     * the caller's wait or {@code orTimeout} to time out the future. For an RPC deadline, use
+     * {@link #get(ByteSequence, GetOption, long, TimeUnit)}.
      *
      * @param  key key in ByteSequence
      * @return     GetResponse
@@ -62,13 +65,26 @@ public interface KV extends CloseableClient {
     CompletableFuture<GetResponse> get(ByteSequence key);
 
     /**
-     * retrieve keys with GetOption.
+     * Retrieve keys with GetOption. See {@link #get(ByteSequence)} for timeout behavior.
      *
      * @param  key    key in ByteSequence
      * @param  option GetOption
      * @return        GetResponse
      */
     CompletableFuture<GetResponse> get(ByteSequence key, GetOption option);
+
+    /**
+     * Retrieve keys with one deadline for authentication, retries and the range RPC.
+     * Expiry cancels the outstanding read and fails the future with
+     * {@link io.etcd.jetcd.common.exception.ErrorCode#DEADLINE_EXCEEDED}.
+     *
+     * @param  key     key in ByteSequence
+     * @param  option  range options, or {@link GetOption#DEFAULT} for a single key
+     * @param  timeout total time allowed, with nonpositive values expiring immediately
+     * @param  unit    timeout unit
+     * @return         the read result
+     */
+    CompletableFuture<GetResponse> get(ByteSequence key, GetOption option, long timeout, TimeUnit unit);
 
     /**
      * delete a key.

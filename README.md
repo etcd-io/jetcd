@@ -1,20 +1,41 @@
 # jetcd - A Java Client for etcd
+
 [![Build Status](https://github.com/etcd-io/jetcd/actions/workflows/build-main.yml/badge.svg)](https://github.com/etcd-io/jetcd/actions)
 [![License](https://img.shields.io/badge/Licence-Apache%202.0-blue.svg?style=flat-square)](http://www.apache.org/licenses/LICENSE-2.0.html)
 [![Maven Central](https://img.shields.io/maven-central/v/io.etcd/jetcd-core.svg?style=flat-square)](https://search.maven.org/#search%7Cga%7C1%7Cio.etcd)
 [![Javadocs](http://www.javadoc.io/badge/io/etcd/jetcd-core.svg)](https://javadoc.io/doc/io.etcd/jetcd-core)
 
-jetcd is the official java client for [etcd](https://github.com/etcd-io/etcd) v3.
+jetcd is the official Java client for [etcd](https://github.com/etcd-io/etcd) v3.
 
-> Note: jetcd is work-in-progress and may break backward compatibility.
+## Requirements
 
-## Java Versions
+Java 21 or later.
 
-Java 11 or above is required.
+## Breaking changes and migration from 0.8.x
 
-## Download
+This version replaces grpc-java with Vert.x gRPC. **Recompile your application**
+even if you only use the KV client. The Maven coordinate remains `io.etcd:jetcd-core`.
+
+1. **Update the build and runtime** to Java 21 or later. Align framework or BOM
+   constraints with Vert.x 5 and Netty 4.2. Remove grpc-java dependencies added
+   solely for jetcd.
+2. **Update client creation.** Replace `Client.builder().endpoints(url)` with
+   `Client.builder(url)` and remove `useVertx()`. Configure TLS through
+   `httpClientOptions(...)` and pass credentials as `SecureByteSequence` values.
+3. **Update callers.** Replace gRPC `StreamObserver` callbacks with jetcd listeners
+   or callback overloads. Use record accessors such as `event.keyValue()` in place
+   of `event.getKeyValue()`.
+4. **Recheck failure handling.** Review retries before replaying writes, cancel
+   abandoned lock and election requests, and test watch recovery against your
+   cluster. Test clusters now use container storage by default.
+
+The [upgrade guide](docs/upgrade.md) maps old APIs to replacements and includes
+dependency checks, TLS and authentication examples, and streaming callback changes.
+
+## Installation
 
 ### Maven
+
 ```xml
 <dependency>
   <groupId>io.etcd</groupId>
@@ -23,110 +44,118 @@ Java 11 or above is required.
 </dependency>
 ```
 
-Development snapshots are available in [Sonatypes's snapshot repository](https://oss.sonatype.org/content/repositories/snapshots/io/etcd/).
-
 ### Gradle
 
+```groovy
+implementation "io.etcd:jetcd-core:$jetcdVersion"
 ```
-dependencies {
-    implementation "io.etcd:jetcd-core:$jetcd-version"
+
+## Quick Start
+
+```java
+try (Client client = Client.builder("http://localhost:2379").build()) {
+    KV kv = client.getKVClient();
+    ByteSequence key = ByteSequence.from("test_key", StandardCharsets.UTF_8);
+    ByteSequence value = ByteSequence.from("test_value", StandardCharsets.UTF_8);
+
+    kv.put(key, value).get(5, TimeUnit.SECONDS);
+    GetResponse response = kv.get(key).get(5, TimeUnit.SECONDS);
+    kv.delete(key).get(5, TimeUnit.SECONDS);
 }
 ```
 
-### Usage
+### Read timeouts and callbacks
+
+Use `kv.get(key, GetOption.DEFAULT, 5, TimeUnit.SECONDS)` to give the read
+one deadline across authentication, retries and the RPC. When it expires,
+jetcd cancels the outstanding read and reports `DEADLINE_EXCEEDED`.
+
+A timed `CompletableFuture.get` bounds the calling thread's wait. For asynchronous reads,
+`orTimeout` completes the future exceptionally when the deadline passes.
+In both cases an in-flight RPC may continue. The builder's `connectTimeout`
+only covers opening a connection.
+
+Vert.x can complete requests on an event loop. Keep callbacks short and send
+blocking or CPU-intensive work to an application executor. For example, with
+a live client, a key and an application-owned `Executor workers`:
 
 ```java
-// create client using endpoints
-Client client = Client.builder().endpoints("http://etcd0:2379", "http://etcd1:2379", "http://etcd2:2379").build();
+CompletableFuture<Long> count = client.getKVClient().get(key)
+    .orTimeout(5, TimeUnit.SECONDS)
+    .thenApplyAsync(GetResponse::getCount, workers);
 ```
 
+If your application already runs Vert.x, pass its instance to
+`Client.builder(...).vertx(vertx)`. Closing jetcd leaves that instance running.
+
+### Batch writes
+
+Group distinct keys into transactions. This example takes a
+`Map<ByteSequence, ByteSequence> entries` and waits for each commit to bound
+the number of outstanding requests. Use it outside event-loop threads.
+
 ```java
-// create client using target which enable using any name resolution mechanism provided
-// by grpc-java (i.e. dns:///foo.bar.com:2379)
-Client client = Client.builder().target("ip:///etcd0:2379,etcd1:2379,etcd2:2379").build();
+KV kv = client.getKVClient();
+List<Op> batch = new ArrayList<>(64);
+for (var entry : entries.entrySet()) {
+    batch.add(Op.put(entry.getKey(), entry.getValue(), PutOption.DEFAULT));
+    if (batch.size() == 64) {
+        kv.txn().Then(batch.toArray(Op[]::new)).commit().get(10, TimeUnit.SECONDS);
+        batch.clear();
+    }
+}
+if (!batch.isEmpty()) {
+    kv.txn().Then(batch.toArray(Op[]::new)).commit().get(10, TimeUnit.SECONDS);
+}
 ```
 
-```java
-KV kvClient = client.getKVClient();
-ByteSequence key = ByteSequence.from("test_key".getBytes());
-ByteSequence value = ByteSequence.from("test_value".getBytes());
+Each transaction is atomic. Earlier batches remain committed if a later one
+fails. Choose the batch size to fit both the server's transaction operation
+limit and request byte limit. A timeout can happen after a commit, so check
+the stored state before replaying a write.
 
-// put the key-value
-kvClient.put(key, value).get();
+## Documentation
 
-// get the CompletableFuture
-CompletableFuture<GetResponse> getFuture = kvClient.get(key);
+For detailed documentation, see **[docs/design.md](docs/design.md)**.
 
-// get the value from CompletableFuture
-GetResponse response = getFuture.get();
+Key topics:
+- [API Design](docs/design/api.md) - ByteSequence vs String patterns
+- [SSL/TLS Configuration](docs/design/ssl.md) - Secure client setup
+- [DNS SRV Resolution](docs/design/dns-srv.md) - Dynamic endpoint discovery
+- [Load Balancing](docs/design/load-balancing.md) - Client-side load balancing
 
-// delete the key
-kvClient.delete(key).get();
-```
-To build one ssl secured client, refer to [secured client config](docs/SslConfig.md).
+For etcd v3 API reference, see the [official etcd documentation](https://etcd.io/docs/current/learning/api/).
 
-For full etcd v3 API, pleases refer to the [official API documentation](https://etcd.io/docs/current/learning/api/).
+## Testing
 
-### Examples
-
-The [jetcd-ctl](https://github.com/etcd-io/jetcd/tree/master/jetcd-ctl) is a standalone projects that show usage of jetcd.
-
-## Launcher
-
-The `io.etcd:jetcd-test` offers a convenient utility to programmatically start & stop an isolated `etcd` server.  This can be very useful e.g. for integration testing, like so:
+The `io.etcd:jetcd-test` module provides utilities for integration testing:
 
 ```java
-import io.etcd.jetcd.Client;
-import io.etcd.jetcd.test.EtcdClusterExtension;
 import org.junit.jupiter.api.extension.RegisterExtension;
+
+import io.etcd.jetcd.test.EtcdClusterExtension;
 
 @RegisterExtension
 public static final EtcdClusterExtension cluster = EtcdClusterExtension.builder()
-        .withNodes(1)
-        .build();
+    .withNodes(1)
+    .build();
 
-Client client = Client.builder().endpoints(cluster.clientEndpoints()).build();
+Client client = Client.builder(cluster.clientEndpoints()).build();
 ```
 
-This launcher uses the Testcontainers framework.
-For more info and prerequisites visit [testcontainers.org](https://www.testcontainers.org).
+Uses [Testcontainers](https://www.testcontainers.org) - see their docs for prerequisites.
 
-## Versioning
+## Building
 
-The project follows [Semantic Versioning](http://semver.org/).
-
-The current major version is zero (0.y.z). Anything may change at any time. The public API should not be considered stable.
-
-## Build from source
-
-The project can be built with [Gradle](https://gradle.org/):
-
-```
+```bash
 ./gradlew compileJava
+./gradlew test
 ```
-
-## Running tests
-
-The project is tested against a three node `etcd` setup started with the Launcher (above) :
-
-```sh
-$ ./gradlew test
-```
-
-### Troubleshooting
-
-It recommends building the project before running tests so that you have artifacts locally. It will solve some problems if the latest snapshot hasn't been uploaded or network issues.
-
-## Contact
-
-* Mailing list: [etcd-dev](https://groups.google.com/g/etcd-dev)
 
 ## Contributing
 
-See [CONTRIBUTING](https://github.com/etcd-io/jetcd/blob/master/CONTRIBUTING.md) for details on submitting patches and the contribution workflow.
+See [CONTRIBUTING](CONTRIBUTING.md) for details.
 
 ## License
 
-jetcd is under the Apache 2.0 license. See the [LICENSE](https://github.com/etcd-io/jetcd/blob/master/LICENSE) file for details.
-
-
+Apache 2.0 - see [LICENSE](LICENSE).

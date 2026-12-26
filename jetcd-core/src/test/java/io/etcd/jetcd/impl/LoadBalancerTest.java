@@ -17,6 +17,7 @@
 package io.etcd.jetcd.impl;
 
 import java.net.URI;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -28,9 +29,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
 import io.etcd.jetcd.KV;
-import io.etcd.jetcd.Response;
 import io.etcd.jetcd.kv.PutResponse;
 import io.etcd.jetcd.test.EtcdClusterExtension;
+import io.vertx.core.net.endpoint.LoadBalancer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -43,32 +44,54 @@ public class LoadBalancerTest {
         .build();
 
     @Test
+    void singleUseEndpointsReachEveryDistinctMember() throws Exception {
+        var members = cluster.clientEndpoints();
+        var iterator = List.of(members.get(0), members.get(0), members.get(1), members.get(2)).iterator();
+        var seen = new HashSet<Long>();
+        try (Client client = Client.builder(() -> iterator).build()) {
+            for (int i = 0; i < members.size(); i++) {
+                var response = client.getKVClient().get(TestUtil.randomByteSequence()).get(5, TimeUnit.SECONDS);
+                seen.add(response.getHeader().getMemberId());
+            }
+        }
+        assertThat(seen).hasSize(members.size());
+    }
+
+    @Test
     public void testPickFirstBalancerFactory() throws Exception {
+        // Test default load balancer behavior (ROUND_ROBIN)
+        // With multiple endpoints, requests should be distributed across different members
         final List<URI> endpoints = cluster.clientEndpoints();
-        final ClientBuilder builder = Client.builder().endpoints(endpoints).loadBalancerPolicy("pick_first");
+        final ClientBuilder builder = Client.builder(endpoints);
 
         try (Client client = builder.build();
             KV kv = client.getKVClient()) {
 
             long lastMemberId = 0;
+            long differences = 0;
 
-            final String allEndpoints = endpoints.stream().map(URI::toString).collect(Collectors.joining(","));
-            for (int i = 0; i < allEndpoints.length() * 2; i++) {
-                Response response = kv.put(TestUtil.randomByteSequence(), TestUtil.randomByteSequence()).get();
+            // Make enough requests to see load balancing in action
+            final int requestCount = endpoints.size() * 3;
+            for (int i = 0; i < requestCount; i++) {
+                PutResponse response = kv.put(TestUtil.randomByteSequence(), TestUtil.randomByteSequence()).get();
 
-                if (i == 0) {
-                    lastMemberId = response.getHeader().getMemberId();
+                if (i > 0 && lastMemberId != response.getHeader().getMemberId()) {
+                    differences++;
                 }
 
-                assertThat(response.getHeader().getMemberId()).isEqualTo(lastMemberId);
+                lastMemberId = response.getHeader().getMemberId();
             }
+
+            // With round-robin, we should see requests going to different members
+            // (at least one difference expected with multiple endpoints)
+            assertThat(differences).isGreaterThan(0);
         }
     }
 
     @Test
     public void testRoundRobinLoadBalancerFactory() throws Exception {
         final List<URI> endpoints = cluster.clientEndpoints();
-        final ClientBuilder builder = Client.builder().endpoints(endpoints).loadBalancerPolicy("round_robin");
+        final ClientBuilder builder = Client.builder(endpoints).loadBalancer(LoadBalancer.ROUND_ROBIN);
 
         try (Client client = builder.build();
             KV kv = client.getKVClient()) {

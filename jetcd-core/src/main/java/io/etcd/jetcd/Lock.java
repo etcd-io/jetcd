@@ -29,6 +29,9 @@ public interface Lock extends CloseableClient {
 
     /**
      * Acquire a lock with the given name.
+     * Cancelling the returned future requests cancellation of a pending acquisition.
+     * If a successful response arrives after cancellation, jetcd attempts to unlock.
+     * If no response reaches the client, lease expiry still bounds ownership.
      *
      * @param  name
      *                 the identifier for the distributed shared lock to be acquired.
@@ -41,6 +44,22 @@ public interface Lock extends CloseableClient {
      * @return         the lock response
      */
     CompletableFuture<LockResponse> lock(ByteSequence name, long leaseId);
+
+    /**
+     * Acquire a free lock or return the existing lock for this lease without joining the queue.
+     * The caller must keep the positive lease ID alive. Release the key with {@link #unlock}.
+     * Contention fails the future with {@link io.etcd.jetcd.common.exception.LockAlreadyHeldException}.
+     * If cancellation or a future timeout wins the race with a new grant, jetcd tries to remove
+     * only the unchanged key created by that attempt. A lost reply or failed cleanup leaves the
+     * lock in place until the lease expires or is revoked.
+     *
+     * @param  name    lock name
+     * @param  leaseId caller's lease
+     * @return         the acquired lock
+     */
+    default CompletableFuture<LockResponse> tryLock(ByteSequence name, long leaseId) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("tryLock"));
+    }
 
     /**
      * Release the lock identified by the given key.

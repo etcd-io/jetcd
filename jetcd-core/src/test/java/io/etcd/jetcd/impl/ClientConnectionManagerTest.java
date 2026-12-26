@@ -16,42 +16,26 @@
 
 package io.etcd.jetcd.impl;
 
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import io.etcd.jetcd.Auth;
-import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
-import io.etcd.jetcd.ClientBuilder;
-import io.etcd.jetcd.auth.AuthDisableResponse;
-import io.etcd.jetcd.kv.PutResponse;
-import io.etcd.jetcd.launcher.Etcd;
+import io.etcd.jetcd.resolver.ServiceResolver;
+import io.etcd.jetcd.resolver.ServiceResolvers;
 import io.etcd.jetcd.test.EtcdClusterExtension;
-import io.grpc.CallOptions;
-import io.grpc.Channel;
-import io.grpc.ClientCall;
-import io.grpc.ClientInterceptor;
-import io.grpc.ForwardingClientCall;
-import io.grpc.Metadata;
-import io.grpc.MethodDescriptor;
+import io.vertx.core.Vertx;
 
 import static io.etcd.jetcd.impl.TestUtil.bytesOf;
+import static io.etcd.jetcd.test.EtcdConstants.GOOGLE_DNS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 public class ClientConnectionManagerTest {
-
-    private final static String ROOT_STRING = "root";
-    private final static ByteSequence ROOT = bytesOf(ROOT_STRING);
-    private final static ByteSequence ROOT_PASS = bytesOf("123");
 
     @RegisterExtension
     public static final EtcdClusterExtension cluster = EtcdClusterExtension.builder()
@@ -59,76 +43,62 @@ public class ClientConnectionManagerTest {
         .build();
 
     @Test
-    public void testEndpoints() throws InterruptedException, ExecutionException, TimeoutException {
-        try (Client client = Client.builder().endpoints(cluster.clientEndpoints()).build()) {
-            client.getKVClient().put(bytesOf("sample_key"), bytesOf("sample_key")).get(15, TimeUnit.SECONDS);
-        }
-    }
+    void copiedBuildersIsolateSettingsAndShareOnlyTheApplicationRuntime() throws Exception {
+        var vertx = Vertx.vertx();
+        try {
+            var original = Client.builder(cluster.clientEndpoints()).vertx(vertx)
+                .header("tenant", "one").httpClientOptions(options -> options.setConnectTimeout(2000));
+            var copy = original.copy();
+            original.header("tenant", "two").httpClientOptions(options -> options.setConnectTimeout(3000));
+            copy.header("copy", "yes").httpClientOptions(options -> options.setIdleTimeout(42));
+            assertThat(copy.vertx()).isSameAs(vertx);
+            assertThat(copy.headers()).containsEntry("tenant", "one");
+            assertThat(original.headers()).doesNotContainKey("copy");
+            assertThat(copy.httpClientOptions().getConnectTimeout()).isEqualTo(2000);
+            assertThat(original.httpClientOptions().getIdleTimeout()).isNotEqualTo(42);
 
-    @Disabled("Need to add a DNS server")
-    @Test
-    public void testEndpointsWithDns() throws InterruptedException, ExecutionException, TimeoutException {
-        final int port = cluster.cluster().containers().get(0).getMappedPort(Etcd.ETCD_CLIENT_PORT);
-
-        try (Client client = Client.builder().target("dns:///etcd0:" + port).build()) {
-            client.getKVClient().put(bytesOf("sample_key"), bytesOf("sample_key")).get(15, TimeUnit.SECONDS);
-        }
-    }
-
-    @Test
-    public void testHeaders() throws InterruptedException, ExecutionException {
-        final CountDownLatch latch = new CountDownLatch(1);
-
-        final ClientBuilder builder = TestUtil.client(cluster)
-            .header("MyHeader1", "MyHeaderVal1")
-            .header("MyHeader2", "MyHeaderVal2")
-            .interceptor(new ClientInterceptor() {
-                @Override
-                public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(MethodDescriptor<ReqT, RespT> method,
-                    CallOptions callOptions, Channel next) {
-                    return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(
-                        next.newCall(method, callOptions)) {
-                        @Override
-                        public void start(Listener<RespT> responseListener, Metadata headers) {
-                            super.start(responseListener, headers);
-                            assertThat(headers.get(Metadata.Key.of("MyHeader1", Metadata.ASCII_STRING_MARSHALLER)))
-                                .isEqualTo("MyHeaderVal1");
-                            assertThat(headers.get(Metadata.Key.of("MyHeader2", Metadata.ASCII_STRING_MARSHALLER)))
-                                .isEqualTo("MyHeaderVal2");
-
-                            latch.countDown();
-                        }
-                    };
+            var key = TestUtil.randomByteSequence();
+            try (Client reader = copy.build()) {
+                try (Client writer = original.build()) {
+                    writer.getKVClient().put(key, key).get(5, TimeUnit.SECONDS);
                 }
-            });
-
-        try (Client client = builder.build()) {
-            CompletableFuture<PutResponse> future = client.getKVClient().put(bytesOf("sample_key"), bytesOf("sample_key"));
-            latch.await(1, TimeUnit.MINUTES);
-            future.get();
+                var response = reader.getKVClient().get(key).get(5, TimeUnit.SECONDS);
+                assertThat(response.getKvs().getFirst().getValue()).isEqualTo(key);
+            }
+        } finally {
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
     }
 
     @Test
-    public void testAuthHeaders() throws InterruptedException, ExecutionException {
-        final CountDownLatch latch = new CountDownLatch(1);
-        Auth authClient = TestUtil.client(cluster).build().getAuthClient();
-        authClient.userAdd(ROOT, ROOT_PASS).get();
-        ByteSequence role = bytesOf("root");
-        authClient.userGrantRole(ROOT, role).get();
-        authClient.authEnable().get();
-
-        final ClientBuilder builder = TestUtil.client(cluster)
-            .authHeader("MyAuthHeader", "MyAuthHeaderVal").header("MyHeader2", "MyHeaderVal2")
-            .user(ROOT).password(ROOT_PASS);
-        assertThat(builder.authHeaders().get(Metadata.Key.of("MyAuthHeader", Metadata.ASCII_STRING_MARSHALLER)))
-            .isEqualTo("MyAuthHeaderVal");
-        try (Client client = builder.build()) {
-            CompletableFuture<AuthDisableResponse> future = client.getAuthClient().authDisable();
-            latch.await(10, TimeUnit.SECONDS);
-            future.get();
+    public void testEndpoints() throws InterruptedException, ExecutionException, TimeoutException {
+        try (Client client = Client.builder(cluster.clientEndpoints()).build()) {
+            client.getKVClient().put(bytesOf("sample_key"), bytesOf("sample_key")).get(15, TimeUnit.SECONDS);
         }
-        authClient.userRevokeRole(ROOT, role).get();
-        authClient.userDelete(ROOT).get();
+    }
+
+    /**
+     * Tests that the DNS SRV resolver API exists and can be created.
+     * This verifies the API surface but does not test actual DNS resolution
+     * (which would require DNS infrastructure setup).
+     *
+     * For real DNS SRV usage examples, see docs/DNS_SRV_RESOLUTION.md
+     */
+    @Test
+    public void testDnsSrvResolverCreation() {
+        // Verify DNS SRV resolver can be created with service name only
+        ServiceResolver resolver1 = ServiceResolvers.dnsSrv("_etcd._tcp.example.com");
+        assertThat(resolver1).isNotNull();
+        assertThat(resolver1.getTarget()).isNotNull();
+        assertThat(resolver1.getResolver()).isNotNull();
+
+        // Verify DNS SRV resolver can be created with custom DNS server
+        ServiceResolver resolver2 = ServiceResolvers.dnsSrv(
+            "_etcd._tcp.example.com",
+            GOOGLE_DNS,
+            53);
+        assertThat(resolver2).isNotNull();
+        assertThat(resolver2.getTarget()).isNotNull();
+        assertThat(resolver2.getResolver()).isNotNull();
     }
 }

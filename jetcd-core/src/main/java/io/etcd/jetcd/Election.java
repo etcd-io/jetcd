@@ -34,6 +34,9 @@ public interface Election extends CloseableClient {
      * representing the leadership if successful. The leader key can then be used
      * to issue new values on the election, transactionally guard API requests on
      * leadership still being held, and resign from the election.
+     * Cancelling the returned future requests cancellation of a pending campaign.
+     * If a successful response arrives after cancellation, jetcd attempts to resign.
+     * If no response reaches the client, lease expiry still bounds ownership.
      *
      * @param  electionName election name
      * @param  leaseId      lease identifier
@@ -61,13 +64,26 @@ public interface Election extends CloseableClient {
     CompletableFuture<LeaderResponse> leader(ByteSequence electionName);
 
     /**
-     * Listens to election proclamations in-order as made by the election's
-     * elected leaders.
+     * Delivers election proclamations in order. Callbacks for an observation run serially on worker threads.
+     * Local shutdown completes the listener normally.
+     * If a proclamation callback throws, the observation is canceled and the listener receives the error.
      *
      * @param electionName election name
      * @param listener     listener
      */
     void observe(ByteSequence electionName, Listener listener);
+
+    /**
+     * Observe an election until the stream ends or the handle is closed.
+     * Closing the handle completes only this listener, after any running callback.
+     *
+     * @param  electionName election name
+     * @param  listener     listener
+     * @return              the handle for this observation
+     */
+    default CloseableClient observeWithCancel(ByteSequence electionName, Listener listener) {
+        throw new UnsupportedOperationException("Cancellable observations are unavailable");
+    }
 
     /**
      * Resign releases election leadership so other campaigners may acquire
