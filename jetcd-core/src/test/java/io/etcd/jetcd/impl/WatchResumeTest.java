@@ -23,10 +23,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -103,15 +103,17 @@ public class WatchResumeTest {
         }
     }
 
-    @Test
-    void replaysWritesMadeWhileDisconnected() throws Exception {
+    @ParameterizedTest
+    @CsvSource({ "false, ''", "true, ''", "true, test-namespace/" })
+    void replaysWritesMadeWhileDisconnected(boolean futureRevision, String namespace) throws Exception {
         var endpoint = cluster.clientEndpoints().getFirst();
+        var prefix = TestUtil.bytesOf(namespace);
         var vertx = Vertx.vertx();
         var watchSocket = new AtomicReference<NetSocket>();
         var forwardConnections = new AtomicReference<CompletableFuture<Void>>(CompletableFuture.completedFuture(null));
         var resumeForwarding = new CompletableFuture<Void>();
 
-        try {
+        try (Client writer = TestUtil.client(cluster).namespace(prefix).build()) {
             var upstream = vertx.createNetClient();
             var proxy = vertx.createNetServer()
                 .connectHandler(socket -> {
@@ -133,32 +135,42 @@ public class WatchResumeTest {
             var after = TestUtil.bytesOf("after reconnect");
             var events = new LinkedBlockingQueue<WatchEvent>();
             var created = new CompletableFuture<Void>();
-            var options = WatchOption.builder().withCreateNotify(true).build();
+            var kv = writer.getKVClient();
+            // Leave one write between the creation revision and the requested start. A reset
+            // to the creation header on reconnect would incorrectly replay that earlier write.
+            long startRevision = futureRevision
+                ? kv.put(key, TestUtil.bytesOf("seed")).get(5, TimeUnit.SECONDS).getHeader().getRevision() + 2
+                : 0;
+            var options = WatchOption.builder().withCreateNotify(true).withRevision(startRevision).build();
 
-            try (Client writer = TestUtil.client(cluster).build();
-                Client reader = Client.builder("http://" + EtcdConstants.LOCALHOST + ":" + proxy.actualPort()).build();
+            try (Client reader = Client.builder("http://" + EtcdConstants.LOCALHOST + ":" + proxy.actualPort())
+                .namespace(prefix).build();
                 Watcher watcher = reader.getWatchClient().watch(key, options, response -> {
                     if (response.isCreatedNotify()) {
                         created.complete(null);
                     }
                     events.addAll(response.getEvents());
                 })) {
-                var kv = writer.getKVClient();
-
-                // Wait for etcd to create the initial watch before writing the first value.
                 created.get(5, TimeUnit.SECONDS);
-                kv.put(key, before).get(5, TimeUnit.SECONDS);
-                assertPut(events, key, before);
+                if (!futureRevision) {
+                    var initial = kv.put(key, before).get(5, TimeUnit.SECONDS);
+                    assertPut(events, key, before, initial.getHeader().getRevision());
+                }
 
                 // Hold replacement connections until the direct client has written the missed event.
                 forwardConnections.set(resumeForwarding);
                 watchSocket.get().close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                kv.put(key, missed).get(5, TimeUnit.SECONDS);
+                if (futureRevision) {
+                    var earlier = kv.put(key, TestUtil.bytesOf("before start")).get(5, TimeUnit.SECONDS);
+                    assertThat(earlier.getHeader().getRevision()).isLessThan(startRevision);
+                }
+                long revision = kv.put(key, missed).get(5, TimeUnit.SECONDS).getHeader().getRevision();
+                assertThat(revision).isGreaterThanOrEqualTo(startRevision);
                 resumeForwarding.complete(null);
-                assertPut(events, key, missed);
+                assertPut(events, key, missed, revision);
 
-                kv.put(key, after).get(5, TimeUnit.SECONDS);
-                assertPut(events, key, after);
+                var subsequent = kv.put(key, after).get(5, TimeUnit.SECONDS);
+                assertPut(events, key, after, subsequent.getHeader().getRevision());
                 assertThat(events).isEmpty();
                 assertThat(watcher.isClosed()).isFalse();
             }
@@ -175,12 +187,13 @@ public class WatchResumeTest {
         to.pipeTo(from);
     }
 
-    private static void assertPut(BlockingQueue<WatchEvent> events, ByteSequence key, ByteSequence value)
+    private static void assertPut(BlockingQueue<WatchEvent> events, ByteSequence key, ByteSequence value, long revision)
         throws InterruptedException {
         var event = events.poll(5, TimeUnit.SECONDS);
         assertThat(event).isNotNull();
         assertThat(event.eventType()).isEqualTo(EventType.PUT);
         assertThat(event.keyValue().getKey()).isEqualTo(key);
         assertThat(event.keyValue().getValue()).isEqualTo(value);
+        assertThat(event.keyValue().getModRevision()).isEqualTo(revision);
     }
 }
