@@ -34,6 +34,7 @@ import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
 import io.etcd.jetcd.SecureByteSequence;
 import io.etcd.jetcd.common.exception.ClosedClientException;
+import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.test.EtcdConstants;
 import io.vertx.core.Future;
@@ -57,6 +58,7 @@ class GrpcAuthRefreshTest {
     private final BlockingQueue<Call<io.etcd.jetcd.api.AuthenticateRequest, io.etcd.jetcd.api.AuthenticateResponse>> authCalls = new LinkedBlockingQueue<>();
     private final BlockingQueue<Call<io.etcd.jetcd.api.RangeRequest, io.etcd.jetcd.api.RangeResponse>> rangeCalls = new LinkedBlockingQueue<>();
     private final BlockingQueue<Call<io.etcd.jetcd.api.WatchRequest, io.etcd.jetcd.api.WatchResponse>> watchCalls = new LinkedBlockingQueue<>();
+    private final BlockingQueue<Call<io.etcd.jetcd.api.CampaignRequest, io.etcd.jetcd.api.CampaignResponse>> campaignCalls = new LinkedBlockingQueue<>();
     private final AtomicInteger authenticationCount = new AtomicInteger();
     private final SecureByteSequence user = SecureByteSequence.from("user");
     private final SecureByteSequence password = SecureByteSequence.from("password");
@@ -76,6 +78,10 @@ class GrpcAuthRefreshTest {
             });
         capture(server, io.etcd.jetcd.api.WatchGrpcClient.Watch, io.etcd.jetcd.api.WatchRequest.getDefaultInstance(),
             watchCalls, () -> {
+            });
+
+        capture(server, io.etcd.jetcd.api.ElectionGrpcClient.Campaign, io.etcd.jetcd.api.CampaignRequest.getDefaultInstance(),
+            campaignCalls, () -> {
             });
 
         var http = await(vertx.createHttpServer().requestHandler(server).listen(0, EtcdConstants.LOCALHOST));
@@ -159,6 +165,39 @@ class GrpcAuthRefreshTest {
             assertThat(replyToRange().token()).isEqualTo("same-token");
             delayed.get(5, TimeUnit.SECONDS);
             assertThat(authenticationCount).hasValue(2);
+        }
+    }
+
+    @Test
+    void retriesCampaignAfterEtcdRejectsItsTokenWithUnknownStatus() throws Exception {
+        try (Client client = builder.build()) {
+            var campaign = client.getElectionClient().campaign(KEY, 42, KEY);
+            replyWithToken(next(authCalls), "expired");
+            var first = next(campaignCalls);
+            assertThat(first.token()).isEqualTo("expired");
+            await(first.response().status(GrpcStatus.UNKNOWN).statusMessage(Errors.INVALID_AUTH_TOKEN_ERROR_MESSAGE).end());
+
+            replyWithToken(next(authCalls), "replacement");
+            var retry = next(campaignCalls);
+            assertThat(retry.token()).isEqualTo("replacement");
+            await(retry.response().end(io.etcd.jetcd.api.CampaignResponse.newBuilder()
+                .setLeader(io.etcd.jetcd.api.LeaderKey.newBuilder().setLease(42)).build()));
+            assertThat(campaign.get(5, TimeUnit.SECONDS).getLeader().lease()).isEqualTo(42);
+            assertThat(authenticationCount).hasValue(2);
+        }
+    }
+
+    @Test
+    void doesNotReplayCampaignOnAnAmbiguousFailure() throws Exception {
+        try (Client client = builder.build()) {
+            var campaign = client.getElectionClient().campaign(KEY, 42, KEY);
+            replyWithToken(next(authCalls), "original");
+            String message = "storage error mentioning " + Errors.INVALID_AUTH_TOKEN_ERROR_MESSAGE;
+            await(next(campaignCalls).response().status(GrpcStatus.UNKNOWN).statusMessage(message).end());
+            assertThatThrownBy(() -> campaign.get(5, TimeUnit.SECONDS)).cause()
+                .isInstanceOf(EtcdException.class).hasMessage(message);
+            assertThat(authenticationCount).hasValue(1);
+            assertThat(campaignCalls).isEmpty();
         }
     }
 

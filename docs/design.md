@@ -53,4 +53,6 @@ receives only the remaining time.
 
 Unary RPCs retain the server's status and message until the client maps the
 failure. Election calls use the explicit etcd messages for no leader and not
-leader and surface other server failures with their original status and cause.
+leader. Campaigns also refresh a managed token when etcd returns `UNKNOWN` with
+the exact message `etcdserver: invalid auth token`. Other `UNKNOWN` responses
+retain the original status and cause without replaying the campaign.

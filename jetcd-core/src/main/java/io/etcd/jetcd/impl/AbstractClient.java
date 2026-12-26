@@ -327,7 +327,13 @@ abstract class AbstractClient {
                 // Vert.x exceptions carry the status code. The response carries the server's message.
                 if (error instanceof InvalidStatusException status) {
                     String messageFromServer = response.statusMessage();
-                    boolean tokenRejected = Errors.isRefreshableAuthError(status.actualStatus(), messageFromServer)
+                    // The election service can return an expired token as UNKNOWN. Other UNKNOWN
+                    // failures may have executed the operation and must not trigger a replay.
+                    boolean campaignTokenRejected = message instanceof io.etcd.jetcd.api.CampaignRequest
+                        && status.actualStatus() == GrpcStatus.UNKNOWN
+                        && Errors.INVALID_AUTH_TOKEN_ERROR_MESSAGE.equals(messageFromServer);
+                    boolean tokenRejected = (campaignTokenRejected
+                        || Errors.isRefreshableAuthError(status.actualStatus(), messageFromServer))
                         && authenticated.invalidateToken();
                     boolean noEndpoint = !(message instanceof io.etcd.jetcd.api.LeaseGrantRequest)
                         && status.actualStatus() == GrpcStatus.UNAVAILABLE
