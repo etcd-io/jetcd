@@ -17,11 +17,14 @@
 package io.etcd.jetcd.impl;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Lock;
 import io.etcd.jetcd.api.Compare;
+import io.etcd.jetcd.api.DeleteRangeRequest;
 import io.etcd.jetcd.api.PutRequest;
 import io.etcd.jetcd.api.RangeRequest;
 import io.etcd.jetcd.api.RequestOp;
@@ -110,7 +113,16 @@ final class LockImpl extends Impl implements Lock {
                 .setSortOrder(RangeRequest.SortOrder.ASCEND).setLimit(1)))
             .build();
 
-        return execute(() -> kv.txn(request), response -> {
+        var result = new CompletableFuture<LockResponse>();
+        var transaction = execute(() -> {
+            if (result.isDone()) {
+                throw new CancellationException();
+            }
+            return kv.txn(request);
+        }, Function.identity(), Errors::isRetryableForSafeRedoOp);
+
+        // Keep observing an in-flight transaction even if the caller stops waiting for the result.
+        var unused = transaction.thenAccept(response -> {
             if (!response.getSucceeded()) {
                 var owners = response.getResponses(0).getResponseRange();
                 if (owners.getKvsCount() == 0 || !owners.getKvs(0).getKey().equals(key)
@@ -118,9 +130,31 @@ final class LockImpl extends Impl implements Lock {
                     throw newLockAlreadyHeldException();
                 }
             }
-            return new LockResponse(io.etcd.jetcd.api.lock.LockResponse.newBuilder()
+            var acquired = new LockResponse(io.etcd.jetcd.api.lock.LockResponse.newBuilder()
                 .setHeader(response.getHeader()).setKey(key).build(), namespace);
-        }, Errors::isRetryableForSafeRedoOp);
+            if (!result.complete(acquired) && response.getSucceeded()) {
+                releaseUnusedLock(key, response.getHeader().getRevision());
+            }
+        }).exceptionally(error -> {
+            result.completeExceptionally(error);
+            return null;
+        });
+        return result;
+    }
+
+    private void releaseUnusedLock(ByteString key, long revision) {
+        // This PUT created the key. A later write or reacquisition on the same lease must survive.
+        TxnRequest release = TxnRequest.newBuilder()
+            .addCompare(Compare.newBuilder().setKey(key).setTarget(Compare.CompareTarget.MOD)
+                .setResult(Compare.CompareResult.EQUAL).setModRevision(revision))
+            .addSuccess(RequestOp.newBuilder().setRequestDeleteRange(DeleteRangeRequest.newBuilder().setKey(key)))
+            .build();
+        var unused = execute(() -> kv.txn(release), Function.identity(), Errors::isRetryableForSafeRedoOp)
+            .whenComplete((response, error) -> {
+                if (error != null) {
+                    logger().warn("Failed to release a cancelled tryLock acquisition", error);
+                }
+            });
     }
 
     @Override

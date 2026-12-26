@@ -56,9 +56,14 @@ public interface Lock extends CloseableClient {
      * {@link LockAlreadyHeldException}. Existing waiters retain their place in the queue.
      *
      * <p>
-     * The lease must be kept alive by the caller, for example with
-     * {@link io.etcd.jetcd.Lease#keepAlive(long, io.grpc.stub.StreamObserver)}; when it expires or is revoked,
-     * the lock is released. Unlike {@link #lock}, the lease ID must be positive.
+     * Cancelling the returned future or letting it time out with {@code orTimeout} or {@code completeOnTimeout}
+     * skips any attempt still queued for dispatch. If a late reply confirms a new acquisition, jetcd tries
+     * to remove the unchanged key. A timed {@code get} only limits the caller's wait.
+     *
+     * <p>
+     * Use a separate positive lease ID for each independent attempt. Keep it alive with
+     * {@link io.etcd.jetcd.Lease#keepAlive(long, io.grpc.stub.StreamObserver)}. If a reply is lost or cleanup
+     * fails, expiry or revocation of the lease still releases the lock.
      *
      * @param  name
      *                 the identifier for the distributed shared lock to be acquired.
