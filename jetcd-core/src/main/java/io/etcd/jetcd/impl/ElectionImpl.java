@@ -17,7 +17,6 @@
 package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicReference;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Election;
@@ -35,9 +34,7 @@ import io.etcd.jetcd.election.ProclaimResponse;
 import io.etcd.jetcd.election.ResignResponse;
 import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Util;
-import io.grpc.Context;
 import io.grpc.StatusRuntimeException;
-import io.vertx.core.Future;
 
 import com.google.protobuf.ByteString;
 
@@ -87,23 +84,12 @@ final class ElectionImpl extends Impl implements Election {
             .setLease(leaseId)
             .build();
 
-        // The Vert.x future cannot cancel the RPC. Bind the call to a gRPC
-        // context so CompletableFuture.cancel() stops the wait and lets etcd
-        // drop the candidate key.
         return executeCancellable(
-            cancellable -> startCampaign(cancellable, request),
+            () -> stubWithLeader().campaign(request),
             CampaignResponse::new,
             Errors::isRetryableForNoSafeRedoOp,
             this::convertException,
             response -> resignAfterCancellation(response.getLeader()));
-    }
-
-    private Future<io.etcd.jetcd.api.CampaignResponse> startCampaign(
-        Context.CancellableContext cancellable,
-        CampaignRequest request) {
-        AtomicReference<Future<io.etcd.jetcd.api.CampaignResponse>> started = new AtomicReference<>();
-        cancellable.run(() -> started.set(stubWithLeader().campaign(request)));
-        return started.get();
     }
 
     @SuppressWarnings("FutureReturnValueIgnored")
