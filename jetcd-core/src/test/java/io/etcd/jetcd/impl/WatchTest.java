@@ -280,8 +280,8 @@ public class WatchTest {
                 });
                 WatchResponse activeEvent = activeWatcherEventRef.get();
                 WatchResponse emptyEvent = emptyWatcherEventRef.get();
-                assertThat(activeEvent).satisfies(WatchResponse::isProgressNotify);
-                assertThat(emptyEvent).satisfies(WatchResponse::isProgressNotify);
+                assertThat(activeEvent.isProgressNotify()).isTrue();
+                assertThat(emptyEvent.isProgressNotify()).isTrue();
                 assertThat(activeEvent.getHeader().getRevision()).isEqualTo(emptyEvent.getHeader().getRevision());
 
                 // Put a value being watched by only the active watcher
@@ -307,8 +307,8 @@ public class WatchTest {
                 });
                 activeEvent = activeWatcherEventRef.get();
                 emptyEvent = emptyWatcherEventRef.get();
-                assertThat(activeEvent).satisfies(WatchResponse::isProgressNotify);
-                assertThat(emptyEvent).satisfies(WatchResponse::isProgressNotify);
+                assertThat(activeEvent.isProgressNotify()).isTrue();
+                assertThat(emptyEvent.isProgressNotify()).isTrue();
                 assertThat(activeEvent.getHeader().getRevision()).isEqualTo(emptyEvent.getHeader().getRevision())
                     .isEqualTo(latestRevision);
             }

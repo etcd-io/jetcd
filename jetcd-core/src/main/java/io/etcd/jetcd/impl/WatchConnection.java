@@ -125,28 +125,23 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler, Watch
 
     @Override
     public void requestProgress() {
-        if (stateMachine.isClosed()) {
+        if (isClosed()) {
             return;
         }
 
         runOnOwner(() -> {
-            if (stateMachine.isClosed()) {
-                return;
-            }
-            if (!stateMachine.isWatching()) {
+            if (!isClosed()) {
                 pendingProgressRequest = true;
-                return;
+                sendProgressIfReady();
             }
-
-            WatchStream stream = watchStream;
-            if (stream == null) {
-                pendingProgressRequest = true;
-                return;
-            }
-
-            stream.send(WatchRequestFactory.progressRequest());
-            pendingProgressRequest = false;
         });
+    }
+
+    private void sendProgressIfReady() {
+        if (pendingProgressRequest && stateMachine.isWatching() && watchStream != null) {
+            pendingProgressRequest = false;
+            watchStream.send(WatchRequestFactory.progressRequest());
+        }
     }
 
     private void runOnOwner(Runnable action) {
@@ -189,15 +184,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler, Watch
             subscription = null;
         }
         readyFuture.complete(null);
-
-        // Send pending progress request if one was queued
-        if (pendingProgressRequest) {
-            pendingProgressRequest = false;
-            WatchStream stream = watchStream;
-            if (stream != null) {
-                stream.send(WatchRequestFactory.progressRequest());
-            }
-        }
+        sendProgressIfReady();
     }
 
     @Override

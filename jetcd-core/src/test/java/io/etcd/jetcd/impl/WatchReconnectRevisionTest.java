@@ -192,7 +192,7 @@ class WatchReconnectRevisionTest {
     }
 
     @Test
-    void progressResumesAfterTheConfirmedRevision() throws Exception {
+    void queuedProgressRequestsCoalesceAndAdvanceTheResumeRevision() throws Exception {
         var vertx = Vertx.vertx();
         BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
         BlockingQueue<WatchResponse> responses = new LinkedBlockingQueue<>();
@@ -200,10 +200,13 @@ class WatchReconnectRevisionTest {
         try (Client client = startServer(vertx, subscriptions).build();
             var watcher = client.getWatchClient().watch(TestUtil.bytesOf("key"), option, responses::add)) {
             var initial = nextSubscription(subscriptions, 0);
+            watcher.requestProgress();
+            watcher.requestProgress();
+            assertThat(responses.poll(200, TimeUnit.MILLISECONDS)).isNull();
+
             acknowledge(initial, responses, 10);
-            await(initial.stream().write(io.etcd.jetcd.api.WatchResponse.newBuilder().setWatchId(1)
-                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(25)).build()));
             assertThat(nextResponse(responses).isProgressNotify()).isTrue();
+            assertThat(responses.poll(200, TimeUnit.MILLISECONDS)).isNull();
             await(initial.connection().close());
             acknowledge(nextSubscription(subscriptions, 26), responses, 30);
             assertThat(watcher.isClosed()).isFalse();
@@ -461,6 +464,9 @@ class WatchReconnectRevisionTest {
             if (message.hasCreateRequest()) {
                 subscriptions.add(new Subscription(message.getCreateRequest(), request.response(), request.connection(),
                     request.headers().get("hasleader")));
+            } else if (message.hasProgressRequest()) {
+                request.response().write(io.etcd.jetcd.api.WatchResponse.newBuilder().setWatchId(1)
+                    .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(25)).build());
             }
         }));
         var range = io.etcd.jetcd.api.KVGrpcClient.Range;
