@@ -28,6 +28,7 @@ import io.etcd.jetcd.Client;
 import io.etcd.jetcd.resolver.ServiceResolver;
 import io.etcd.jetcd.resolver.ServiceResolvers;
 import io.etcd.jetcd.test.EtcdClusterExtension;
+import io.vertx.core.Vertx;
 
 import static io.etcd.jetcd.impl.TestUtil.bytesOf;
 import static io.etcd.jetcd.test.EtcdConstants.GOOGLE_DNS;
@@ -40,6 +41,34 @@ public class ClientConnectionManagerTest {
     public static final EtcdClusterExtension cluster = EtcdClusterExtension.builder()
         .withNodes(1)
         .build();
+
+    @Test
+    void copiedBuildersIsolateSettingsAndShareOnlyTheApplicationRuntime() throws Exception {
+        var vertx = Vertx.vertx();
+        try {
+            var original = Client.builder(cluster.clientEndpoints()).vertx(vertx)
+                .header("tenant", "one").httpClientOptions(options -> options.setConnectTimeout(2000));
+            var copy = original.copy();
+            original.header("tenant", "two").httpClientOptions(options -> options.setConnectTimeout(3000));
+            copy.header("copy", "yes").httpClientOptions(options -> options.setIdleTimeout(42));
+            assertThat(copy.vertx()).isSameAs(vertx);
+            assertThat(copy.headers()).containsEntry("tenant", "one");
+            assertThat(original.headers()).doesNotContainKey("copy");
+            assertThat(copy.httpClientOptions().getConnectTimeout()).isEqualTo(2000);
+            assertThat(original.httpClientOptions().getIdleTimeout()).isNotEqualTo(42);
+
+            var key = TestUtil.randomByteSequence();
+            try (Client reader = copy.build()) {
+                try (Client writer = original.build()) {
+                    writer.getKVClient().put(key, key).get(5, TimeUnit.SECONDS);
+                }
+                var response = reader.getKVClient().get(key).get(5, TimeUnit.SECONDS);
+                assertThat(response.getKvs().getFirst().getValue()).isEqualTo(key);
+            }
+        } finally {
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
 
     @Test
     public void testEndpoints() throws InterruptedException, ExecutionException, TimeoutException {
