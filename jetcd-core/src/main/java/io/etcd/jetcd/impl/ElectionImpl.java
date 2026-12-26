@@ -84,11 +84,22 @@ final class ElectionImpl extends Impl implements Election {
             .setLease(leaseId)
             .build();
 
-        return wrapConvertException(
-            execute(
-                () -> stubWithLeader().campaign(request),
-                CampaignResponse::new,
-                Errors::isRetryableForNoSafeRedoOp));
+        return executeCancellable(
+            () -> stubWithLeader().campaign(request),
+            CampaignResponse::new,
+            Errors::isRetryableForNoSafeRedoOp,
+            this::convertException,
+            () -> removeCancelledWaiter(electionName, leaseId, proposal),
+            response -> resignAfterCancellation(response.getLeader()));
+    }
+
+    @SuppressWarnings("FutureReturnValueIgnored")
+    private void resignAfterCancellation(LeaderKey leaderKey) {
+        resign(leaderKey).whenComplete((response, error) -> {
+            if (error != null) {
+                logger().warn("failed to resign {} after the campaign wait was cancelled", leaderKey.getKey(), error);
+            }
+        });
     }
 
     @Override

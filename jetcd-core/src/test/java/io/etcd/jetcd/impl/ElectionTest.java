@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -29,14 +30,25 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import io.etcd.jetcd.*;
+import io.etcd.jetcd.api.ElectionGrpc;
 import io.etcd.jetcd.election.*;
 import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
+import io.grpc.ForwardingClientCall;
+import io.grpc.ForwardingClientCallListener;
+import io.grpc.Metadata;
+import io.grpc.MethodDescriptor;
 
 import static io.etcd.jetcd.impl.TestUtil.randomByteSequence;
 import static io.etcd.jetcd.impl.TestUtil.randomString;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
+import static org.awaitility.Awaitility.await;
 
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 public class ElectionTest {
@@ -57,6 +69,136 @@ public class ElectionTest {
         electionClient = client.getElectionClient();
         leaseClient = client.getLeaseClient();
         kvClient = client.getKVClient();
+    }
+
+    @Test
+    public void cancelWaitingCampaignRemovesTheCandidate() throws Exception {
+        assertCandidateRemoved(waiting -> {
+            assertThatThrownBy(() -> waiting.get(0, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+            assertThat(waiting.cancel(true)).isTrue();
+        });
+    }
+
+    @Test
+    public void orTimeoutRemovesTheCandidate() throws Exception {
+        assertCandidateRemoved(waiting -> assertThatThrownBy(
+            () -> waiting.orTimeout(0, TimeUnit.SECONDS).get(OPERATION_TIMEOUT, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(TimeoutException.class));
+    }
+
+    @Test
+    public void completeOnTimeoutRemovesTheCandidate() throws Exception {
+        assertCandidateRemoved(waiting -> assertThat(waiting.completeOnTimeout(null, 0, TimeUnit.SECONDS))
+            .succeedsWithin(OPERATION_TIMEOUT, TimeUnit.SECONDS).isNull());
+    }
+
+    @Test
+    public void cancelWaitingCampaignWithAuth() throws Exception {
+        TestUtil.withAuthenticatedClient(TestUtil.bytesOf("test-ns/"),
+            client -> assertCandidateRemoved(client, waiting -> assertThat(waiting.cancel(false)).isTrue()));
+    }
+
+    private void assertCandidateRemoved(Consumer<CompletableFuture<CampaignResponse>> stopWaiting) throws Exception {
+        try (Client client = TestUtil.client(cluster).build()) {
+            assertCandidateRemoved(client, stopWaiting);
+        }
+    }
+
+    private void assertCandidateRemoved(Client client, Consumer<CompletableFuture<CampaignResponse>> stopWaiting)
+        throws Exception {
+        Election election = client.getElectionClient();
+        Lease leases = client.getLeaseClient();
+        KV kv = client.getKVClient();
+        ByteSequence electionName = randomByteSequence();
+        long leaderLease = leases.grant(30).get().getID();
+        long waiterLease = leases.grant(30).get().getID();
+        long nextLease = leases.grant(30).get().getID();
+        try {
+            CampaignResponse leader = election.campaign(electionName, leaderLease, TestUtil.bytesOf("leader"))
+                .get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            CompletableFuture<CampaignResponse> waiting = election.campaign(electionName, waiterLease,
+                TestUtil.bytesOf("waiter"));
+
+            GetOption prefix = GetOption.builder().isPrefix(true).build();
+            await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
+                .until(() -> kv.get(electionName, prefix).get().getCount() == 2);
+            stopWaiting.accept(waiting);
+            await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
+                .until(() -> kv.get(electionName, prefix).get().getCount() == 1);
+            assertThat(election.leader(electionName).get().getKv().getLease()).isEqualTo(leaderLease);
+
+            election.resign(leader.getLeader()).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            CampaignResponse next = election.campaign(electionName, nextLease, TestUtil.bytesOf("next"))
+                .get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            assertThat(next.getLeader().getLease()).isEqualTo(nextLease);
+        } finally {
+            leases.revoke(leaderLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            leases.revoke(waiterLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+            leases.revoke(nextLease).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void cancelAfterCampaignGrantedResignsTheLeaderKey() throws Exception {
+        CountDownLatch responseReady = new CountDownLatch(1);
+        CountDownLatch releaseResponse = new CountDownLatch(1);
+
+        ClientInterceptor holdCampaignResponse = new ClientInterceptor() {
+            @Override
+            public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+                MethodDescriptor<ReqT, RespT> method,
+                CallOptions callOptions,
+                Channel next) {
+                ClientCall<ReqT, RespT> call = next.newCall(method, callOptions);
+                if (!ElectionGrpc.getCampaignMethod().getFullMethodName().equals(method.getFullMethodName())) {
+                    return call;
+                }
+                return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(call) {
+                    @Override
+                    public void start(Listener<RespT> responseListener, Metadata headers) {
+                        delegate().start(
+                            new ForwardingClientCallListener.SimpleForwardingClientCallListener<RespT>(responseListener) {
+                                @Override
+                                public void onMessage(RespT message) {
+                                    responseReady.countDown();
+                                    try {
+                                        releaseResponse.await(OPERATION_TIMEOUT, TimeUnit.SECONDS);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                    super.onMessage(message);
+                                }
+                            },
+                            headers);
+                    }
+                };
+            }
+        };
+
+        ByteSequence electionName = ByteSequence.from(randomString(), StandardCharsets.UTF_8);
+        GetOption prefix = GetOption.builder().isPrefix(true).build();
+        long lease = leaseClient.grant(30).get().getID();
+
+        try (Client client = TestUtil.client(cluster).interceptor(holdCampaignResponse).build()) {
+            CompletableFuture<CampaignResponse> waiting = client.getElectionClient()
+                .campaign(electionName, lease, ByteSequence.from("waiter", StandardCharsets.UTF_8));
+            try {
+                assertThat(responseReady.await(OPERATION_TIMEOUT, TimeUnit.SECONDS)).isTrue();
+                await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
+                    .until(() -> kvClient.get(electionName, prefix).get().getCount() == 1);
+
+                assertThat(waiting.cancel(true)).isTrue();
+
+                // Let the already granted response reach the cancelled future: the leader key must be resigned.
+                releaseResponse.countDown();
+
+                await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS)
+                    .until(() -> kvClient.get(electionName, prefix).get().getCount() == 0);
+            } finally {
+                releaseResponse.countDown();
+                leaseClient.revoke(lease).get();
+            }
+        }
     }
 
     @Test

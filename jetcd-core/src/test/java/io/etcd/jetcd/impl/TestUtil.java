@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
+import io.etcd.jetcd.launcher.Etcd;
 import io.etcd.jetcd.launcher.EtcdCluster;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 import io.etcd.jetcd.watch.WatchResponse;
@@ -91,5 +92,33 @@ public class TestUtil {
 
     public static ClientBuilder client(EtcdCluster cluster) {
         return Client.builder().target("cluster://" + cluster.clusterName());
+    }
+
+    @FunctionalInterface
+    interface ClientTest {
+        void run(Client client) throws Exception;
+    }
+
+    static void withAuthenticatedClient(ByteSequence namespace, ClientTest test) throws Exception {
+        // Auth is cluster-wide, so keep these tests isolated from the shared cluster.
+        try (EtcdCluster cluster = Etcd.builder().withNodes(1).build()) {
+            cluster.start();
+            try (Client client = enableAuth(cluster).namespace(namespace).build()) {
+                test.run(client);
+            }
+        }
+    }
+
+    private static ClientBuilder enableAuth(EtcdCluster cluster) throws Exception {
+        ByteSequence root = bytesOf("root");
+        ByteSequence password = randomByteSequence();
+        ClientBuilder builder = Client.builder().endpoints(cluster.clientEndpoints());
+        try (Client client = builder.build()) {
+            client.getAuthClient().roleAdd(root).get();
+            client.getAuthClient().userAdd(root, password).get();
+            client.getAuthClient().userGrantRole(root, root).get();
+            client.getAuthClient().authEnable().get();
+        }
+        return builder.user(root).password(password);
     }
 }
