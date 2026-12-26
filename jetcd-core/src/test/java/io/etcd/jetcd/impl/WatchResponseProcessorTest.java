@@ -285,52 +285,21 @@ class WatchResponseProcessorTest {
         assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Created.class);
     }
 
-    // Test cases for Progress Notifications
-
     @Test
-    void testProcessProgressNotification() {
+    void serverProgressIsDeliveredRegardlessOfProgressNotify() {
         WatchResponse response = createProgressResponse(200);
+        var progress = new WatchResponseProcessor.Result.Progress(200);
 
-        WatchResponseProcessor.Result result = processorWithNotifications.process(response);
-
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Progress.class);
-        WatchResponseProcessor.Result.Progress progress = (WatchResponseProcessor.Result.Progress) result;
-        assertThat(progress.revision()).isEqualTo(200L);
+        assertThat(processorWithNotifications.process(response)).isEqualTo(progress);
+        assertThat(processorWithoutNotifications.process(response)).isEqualTo(progress);
     }
 
     @Test
-    void testProcessEmptyEventsWithProgressNotifyEnabled() {
-        // Empty response without created/canceled flags should be treated as progress with namespace
-        WatchResponse response = WatchResponse.newBuilder()
-            .setHeader(createHeader(150))
-            .setCreated(false)
-            .setCanceled(false)
-            .setCompactRevision(0)
-            .build();
+    void emptyResponseWithZeroRevisionRequiresProgressNotify() {
+        WatchResponse response = createProgressResponse(0);
 
-        WatchResponseProcessor.Result result = processorWithNotifications.process(response);
-
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Progress.class);
-        WatchResponseProcessor.Result.Progress progress = (WatchResponseProcessor.Result.Progress) result;
-        assertThat(progress.revision()).isEqualTo(150L);
-        // This is a progress notification from the server (isProgressNotify), not namespace-based
-        assertThat(progress.withNamespace()).isFalse();
-    }
-
-    @Test
-    void testProcessEmptyEventsWithProgressNotifyDisabled() {
-        // Even with progressNotify disabled, server-initiated progress notifications are still processed
-        WatchResponse response = WatchResponse.newBuilder()
-            .setHeader(createHeader(150))
-            .setCreated(false)
-            .setCanceled(false)
-            .setCompactRevision(0)
-            .build();
-
-        WatchResponseProcessor.Result result = processorWithoutNotifications.process(response);
-
-        // Server progress notifications are always processed regardless of progressNotify setting
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Progress.class);
+        assertThat(processorWithNotifications.process(response)).isEqualTo(new WatchResponseProcessor.Result.Progress(0));
+        assertThat(processorWithoutNotifications.process(response)).isInstanceOf(WatchResponseProcessor.Result.Ignored.class);
     }
 
     // Test cases for Event Responses
@@ -366,58 +335,6 @@ class WatchResponseProcessorTest {
         assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Events.class);
         WatchResponseProcessor.Result.Events events = (WatchResponseProcessor.Result.Events) result;
         assertThat(events.newRevision()).isEqualTo(201L);
-    }
-
-    @Test
-    void testProcessEmptyEventsReturnsProgress() {
-        WatchResponse response = WatchResponse.newBuilder()
-            .setHeader(createHeader(100))
-            .build();
-
-        WatchResponseProcessor.Result result = processorWithNotifications.process(response);
-
-        assertThat(result).isNotInstanceOf(WatchResponseProcessor.Result.Events.class);
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Progress.class);
-    }
-
-    // Test cases for Ignored Responses
-
-    @Test
-    void testProcessUnrecognizedResponse() {
-        // A response with revision 0 is truly unrecognized
-        WatchResponse response = WatchResponse.newBuilder()
-            .setHeader(ResponseHeader.newBuilder()
-                .setRevision(0)
-                .setClusterId(1)
-                .setMemberId(1)
-                .build())
-            .setCreated(false)
-            .setCanceled(false)
-            .setCompactRevision(0)
-            .build();
-
-        WatchResponseProcessor.Result result = processorWithoutNotifications.process(response);
-
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Ignored.class);
-    }
-
-    @Test
-    void testProcessResponseWithNoSpecialFlags() {
-        // Response with no events, no flags, but with revision 0 is ignored
-        WatchResponse response = WatchResponse.newBuilder()
-            .setHeader(ResponseHeader.newBuilder()
-                .setRevision(0)
-                .setClusterId(1)
-                .setMemberId(1)
-                .build())
-            .setCreated(false)
-            .setCanceled(false)
-            .setCompactRevision(0)
-            .build();
-
-        WatchResponseProcessor.Result result = processorWithoutNotifications.process(response);
-
-        assertThat(result).isInstanceOf(WatchResponseProcessor.Result.Ignored.class);
     }
 
     // Edge case tests

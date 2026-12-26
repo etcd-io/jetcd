@@ -16,17 +16,12 @@
 
 package io.etcd.jetcd.impl;
 
-import io.etcd.jetcd.api.WatchResponse;
+import io.etcd.jetcd.common.exception.ErrorCode;
+import io.etcd.jetcd.common.exception.EtcdException;
+import io.etcd.jetcd.common.exception.EtcdExceptionFactory;
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.support.Errors;
-
-import com.google.common.base.Strings;
-
-import static io.etcd.jetcd.common.exception.ErrorCode.FAILED_PRECONDITION;
-import static io.etcd.jetcd.common.exception.ErrorCode.INTERNAL;
-import static io.etcd.jetcd.common.exception.ErrorCode.OUT_OF_RANGE;
-import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newCompactedException;
-import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newEtcdException;
+import io.etcd.jetcd.watch.WatchResponse;
 
 /**
  * Processes etcd WatchResponse messages and classifies them into result types.
@@ -61,7 +56,7 @@ final class WatchResponseProcessor {
         /**
          * Progress notification.
          */
-        record Progress(long revision, boolean withNamespace) implements Result {
+        record Progress(long revision) implements Result {
         }
 
         /**
@@ -91,109 +86,48 @@ final class WatchResponseProcessor {
      * @param  response the response to process
      * @return          the processing result
      */
-    Result process(WatchResponse response) {
-        Result authResult = checkAuthError(response);
-        if (authResult != null) {
-            return authResult;
+    Result process(io.etcd.jetcd.api.WatchResponse response) {
+        if (response.getCreated()) {
+            if (response.getCanceled() && Errors.isAuthenticationError(response.getCancelReason())) {
+                return new Result.AuthError();
+            }
+
+            if (response.getWatchId() == -1) {
+                return new Result.Canceled(
+                    EtcdExceptionFactory.newEtcdException(ErrorCode.INTERNAL, "etcd server failed to create watch id"));
+            }
+
+            return new Result.Created(response.getHeader().getRevision(), createdNotify);
         }
 
-        Result createdResult = checkCreated(response);
-        if (createdResult != null) {
-            return createdResult;
+        if (response.getCanceled()) {
+            return new Result.Canceled(cancellationError(response));
         }
 
-        Result canceledResult = checkCanceled(response);
-        if (canceledResult != null) {
-            return canceledResult;
+        int count = response.getEventsCount();
+        if (count > 0) {
+            long revision = response.getEvents(count - 1).getKv().getModRevision();
+            return new Result.Events(revision + 1);
         }
 
-        Result progressResult = checkProgress(response);
-        if (progressResult != null) {
-            return progressResult;
-        }
-
-        Result eventsResult = checkEvents(response);
-        if (eventsResult != null) {
-            return eventsResult;
+        if (progressNotify || WatchResponse.isProgressNotify(response)) {
+            return new Result.Progress(response.getHeader().getRevision());
         }
 
         return new Result.Ignored();
     }
 
-    private Result checkAuthError(WatchResponse response) {
-        if (!response.getCreated() || !response.getCanceled()) {
-            return null;
-        }
-
-        String cancelReason = response.getCancelReason();
-        if (cancelReason.isEmpty()) {
-            return null;
-        }
-
-        if (Errors.isAuthenticationError(cancelReason)) {
-            return new Result.AuthError();
-        }
-
-        return null;
-    }
-
-    private Result checkCreated(WatchResponse response) {
-        if (!response.getCreated()) {
-            return null;
-        }
-
-        if (response.getWatchId() == -1) {
-            return new Result.Canceled(
-                newEtcdException(INTERNAL, "etcd server failed to create watch id"));
-        }
-
-        return new Result.Created(
-            response.getHeader().getRevision(),
-            createdNotify);
-    }
-
-    private Result checkCanceled(WatchResponse response) {
-        if (!response.getCanceled()) {
-            return null;
-        }
-
-        Throwable error;
-        String reason = response.getCancelReason();
-
+    private static EtcdException cancellationError(io.etcd.jetcd.api.WatchResponse response) {
         if (response.getCompactRevision() != 0) {
-            error = newCompactedException(response.getCompactRevision());
-        } else if (Strings.isNullOrEmpty(reason)) {
-            error = newEtcdException(OUT_OF_RANGE,
+            return EtcdExceptionFactory.newCompactedException(response.getCompactRevision());
+        }
+
+        String reason = response.getCancelReason();
+        if (reason.isEmpty()) {
+            return EtcdExceptionFactory.newEtcdException(ErrorCode.OUT_OF_RANGE,
                 "etcdserver: mvcc: required revision is a future revision");
-        } else {
-            error = newEtcdException(FAILED_PRECONDITION, reason);
         }
 
-        return new Result.Canceled(error);
-    }
-
-    private Result checkProgress(WatchResponse response) {
-        if (io.etcd.jetcd.watch.WatchResponse.isProgressNotify(response)) {
-            return new Result.Progress(response.getHeader().getRevision(), false);
-        }
-
-        if (response.getEventsCount() == 0 && progressNotify) {
-            return new Result.Progress(response.getHeader().getRevision(), true);
-        }
-
-        return null;
-    }
-
-    private Result checkEvents(WatchResponse response) {
-        if (response.getEventsCount() == 0) {
-            return null;
-        }
-
-        // Calculate new revision from last event
-        long newRevision = response.getEvents(response.getEventsCount() - 1)
-            .getKv()
-            .getModRevision() + 1;
-
-        return new Result.Events(newRevision);
+        return EtcdExceptionFactory.newEtcdException(ErrorCode.FAILED_PRECONDITION, reason);
     }
 }
