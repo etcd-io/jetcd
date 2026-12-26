@@ -397,7 +397,7 @@ public class EtcdClusterExtension implements BeforeAllCallback, BeforeEachCallba
         }
 
         /**
-         * Enables mounting of the etcd data directory to the host filesystem.
+         * Enables mounting of the etcd data directory to the host filesystem (disabled by default).
          * This allows data to persist between container restarts, useful for testing
          * persistence and recovery scenarios.
          *

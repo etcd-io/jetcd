@@ -63,7 +63,7 @@ public class EtcdContainer extends GenericContainer<EtcdContainer> {
     private boolean debug;
     private Path dataDirectory;
     private Collection<String> additionalArgs;
-    private boolean shouldMountDataDirectory = true;
+    private boolean shouldMountDataDirectory;
     private String user;
     private Consumer<OutputFrame> logConsumer;
 

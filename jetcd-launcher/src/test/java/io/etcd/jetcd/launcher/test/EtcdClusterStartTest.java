@@ -38,6 +38,7 @@ public class EtcdClusterStartTest {
     public void testStartEtcd() throws Exception {
         try (EtcdCluster etcd = clusterBuilder().withClusterName(getClass().getSimpleName()).build()) {
             etcd.start();
+            etcd.containers().forEach(container -> assertFalse(container.hasDataDirectoryMounted()));
         }
     }
 

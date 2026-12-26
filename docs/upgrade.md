@@ -77,3 +77,9 @@ Other streaming APIs use the same listener pattern. Migrate `snapshot(StreamObse
 If your application inspected `io.grpc.Status` for etcd operation failures, handle `EtcdException` and its `getErrorCode()` instead. A failed `CompletableFuture` may wrap the exception.
 
 Election calls report `NoLeaderException` or `NotLeaderException` for the corresponding etcd response. Any other RPC failure carries its original status, server message, and cause in an `EtcdException`.
+
+## Test cluster storage
+
+Test clusters now keep etcd data inside each container by default. For tests that
+need a host data directory, opt in with `Etcd.builder().withMountedDataDirectory(true)` or
+`EtcdClusterExtension.builder().withMountDirectory(true)`.

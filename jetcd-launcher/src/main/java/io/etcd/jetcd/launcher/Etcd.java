@@ -106,7 +106,7 @@ public final class Etcd {
         private Consumer<OutputFrame> logConsumer;
         private List<String> additionalArgs;
         private Network network;
-        private boolean shouldMountDataDirectory = true;
+        private boolean shouldMountDataDirectory;
         private String user;
         private long startupTimeout = Boolean.parseBoolean(System.getenv("CI")) ? 3 : 1;
         private TimeUnit startupTimeoutUnit = TimeUnit.MINUTES;
@@ -332,7 +332,7 @@ public final class Etcd {
         }
 
         /**
-         * Enables mounting of the etcd data directory to the host filesystem.
+         * Enables mounting of the etcd data directory to the host filesystem (disabled by default).
          * This allows data to persist between container restarts, useful for testing
          * persistence and recovery scenarios.
          *
