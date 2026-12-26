@@ -35,7 +35,8 @@ public interface Lock extends CloseableClient {
      * {@code completeOnTimeout} aborts the lock RPC. A timed
      * {@link CompletableFuture#get(long, java.util.concurrent.TimeUnit)} only limits the caller's wait.
      * If you stop waiting, cancel the original future. If acquisition already succeeded, release the lock.
-     * Use separate leases for attempts that must be cancelled independently.
+     * Cleanup is best effort. Use a separate, explicit lease for each independent attempt so you
+     * can revoke it if necessary without affecting another lock.
      *
      * @param  name
      *                 the identifier for the distributed shared lock to be acquired.

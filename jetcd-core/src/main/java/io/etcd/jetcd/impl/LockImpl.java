@@ -72,6 +72,7 @@ final class LockImpl extends Impl implements Lock {
             response -> new LockResponse(response, namespace),
             Errors::isRetryableForSafeRedoOp,
             Function.identity(),
+            () -> removeCancelledWaiter(name, leaseId, ByteSequence.EMPTY),
             response -> unlockAfterCancellation(response.getKey()));
     }
 

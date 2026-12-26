@@ -198,12 +198,25 @@ public class LockTest {
             .succeedsWithin(5, TimeUnit.SECONDS).isNull());
     }
 
+    @Test
+    public void cancelWaitingLockWithAuth() throws Exception {
+        TestUtil.withAuthenticatedClient(namespace,
+            client -> assertWaiterRemoved(client, waiting -> assertThat(waiting.cancel(false)).isTrue()));
+    }
+
     private void assertWaiterRemoved(boolean useNamespace, Consumer<CompletableFuture<LockResponse>> stopWaiting)
         throws Exception {
-        long ownerLease = grantLease(30);
-        long waiterLease = grantLease(30);
-        long nextLease = grantLease(30);
         try (Client client = TestUtil.client(cluster).namespace(useNamespace ? namespace : ByteSequence.EMPTY).build()) {
+            assertWaiterRemoved(client, stopWaiting);
+        }
+    }
+
+    private void assertWaiterRemoved(Client client, Consumer<CompletableFuture<LockResponse>> stopWaiting) throws Exception {
+        Lease leases = client.getLeaseClient();
+        long ownerLease = leases.grant(30).get().getID();
+        long waiterLease = leases.grant(30).get().getID();
+        long nextLease = leases.grant(30).get().getID();
+        try {
             Lock lock = client.getLockClient();
             LockResponse owner = lock.lock(SAMPLE_NAME, ownerLease).get(5, TimeUnit.SECONDS);
             ByteSequence waiterKey = SAMPLE_NAME.concat(TestUtil.bytesOf("/" + Long.toHexString(waiterLease)));
@@ -214,14 +227,15 @@ public class LockTest {
             stopWaiting.accept(waiting);
             await().atMost(5, TimeUnit.SECONDS)
                 .until(() -> client.getKVClient().get(waiterKey).get().getCount() == 0);
+            assertThat(client.getKVClient().get(owner.getKey()).get().getCount()).isEqualTo(1);
 
             lock.unlock(owner.getKey()).get(5, TimeUnit.SECONDS);
             LockResponse next = lock.lock(SAMPLE_NAME, nextLease).get(5, TimeUnit.SECONDS);
             assertThat(next.getKey()).isNotEqualTo(owner.getKey());
         } finally {
-            leaseClient.revoke(ownerLease).get(5, TimeUnit.SECONDS);
-            leaseClient.revoke(waiterLease).get(5, TimeUnit.SECONDS);
-            leaseClient.revoke(nextLease).get(5, TimeUnit.SECONDS);
+            leases.revoke(ownerLease).get(5, TimeUnit.SECONDS);
+            leases.revoke(waiterLease).get(5, TimeUnit.SECONDS);
+            leases.revoke(nextLease).get(5, TimeUnit.SECONDS);
         }
     }
 
