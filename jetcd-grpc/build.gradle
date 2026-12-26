@@ -23,6 +23,11 @@ dependencies {
     api libs.vertxGrpc
     api libs.bundles.grpc
     api libs.bundles.javax
+
+    // Maven otherwise selects Netty 4.1 from Vert.x alongside grpc-netty's 4.2 codecs.
+    // Keep the HTTP and DNS dependencies on the Netty version used by grpc-netty.
+    api libs.nettyCodecHttp
+    api libs.nettyResolverDns
 }
 
 protobuf {
