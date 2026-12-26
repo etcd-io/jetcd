@@ -16,10 +16,13 @@
 
 package io.etcd.jetcd.impl;
 
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Election;
+import io.etcd.jetcd.common.exception.ClosedClientException;
 import io.etcd.jetcd.election.CampaignResponse;
 import io.etcd.jetcd.election.LeaderKey;
 import io.etcd.jetcd.election.LeaderResponse;
@@ -28,7 +31,11 @@ import io.etcd.jetcd.election.NotLeaderException;
 import io.etcd.jetcd.election.ProclaimResponse;
 import io.etcd.jetcd.election.ResignResponse;
 import io.etcd.jetcd.grpc.GrpcService;
+import io.etcd.jetcd.support.CloseableClient;
 import io.etcd.jetcd.support.Util;
+import io.vertx.core.Future;
+import io.vertx.core.Promise;
+import io.vertx.grpc.client.GrpcClientRequest;
 import io.vertx.grpc.client.GrpcClientRequestProvider;
 import io.vertx.grpc.client.InvalidStatusException;
 import io.vertx.grpc.common.GrpcStatus;
@@ -44,6 +51,8 @@ final class ElectionClient extends AbstractClient implements Election {
 
     private final GrpcClientRequestProvider requests;
     private final ByteSequence namespace;
+    private final Set<Observation> observations = ConcurrentHashMap.newKeySet();
+    private boolean closed;
 
     ElectionClient(GrpcService grpcService) {
         super(grpcService);
@@ -114,16 +123,81 @@ final class ElectionClient extends AbstractClient implements Election {
 
     @Override
     public void observe(ByteSequence electionName, Listener listener) {
+        observeWithCancel(electionName, listener);
+    }
+
+    @Override
+    public synchronized CloseableClient observeWithCancel(ByteSequence electionName, Listener listener) {
         requireNonNull(electionName, "election name should not be null");
         requireNonNull(listener, "listener should not be null");
+        if (closed) {
+            throw new ClosedClientException("Election client is closed");
+        }
 
         io.etcd.jetcd.api.LeaderRequest request = io.etcd.jetcd.api.LeaderRequest.newBuilder()
             .setName(Util.prefixNamespace(electionName, namespace))
             .build();
 
-        var stream = ServerStreamingCall.consume(requests, io.etcd.jetcd.api.ElectionGrpcClient.Observe, request,
-            value -> listener.onNext(responseFactory.newLeaderResponse(value)));
-        ServerStreamingCall.notifyListener(grpc().vertx(), stream, listener::onError, listener::onCompleted);
+        var observation = new Observation(listener);
+        observations.add(observation);
+        observation.start(request);
+        return observation;
+    }
+
+    @Override
+    public synchronized void close() {
+        closed = true;
+        observations.forEach(Observation::close);
+    }
+
+    private final class Observation implements CloseableClient {
+        private final Listener listener;
+        private final Object callbacks = new Object();
+        private final Promise<Void> end = Promise.promise();
+        private GrpcClientRequest<?, ?> active;
+
+        Observation(Listener listener) {
+            this.listener = listener;
+        }
+
+        void start(io.etcd.jetcd.api.LeaderRequest request) {
+            ServerStreamingCall.notifyListener(grpc().vertx(), end.future(), listener::onError, () -> {
+                // A local cancellation can race with a running proclamation callback.
+                synchronized (callbacks) {
+                    listener.onCompleted();
+                }
+            });
+            end.future().onComplete(ignored -> observations.remove(this));
+            requests.request(io.etcd.jetcd.api.ElectionGrpcClient.Observe).compose(stream -> {
+                synchronized (this) {
+                    if (end.future().isComplete()) {
+                        stream.cancel();
+                        return Future.<Void> succeededFuture();
+                    }
+                    active = stream;
+                    return ServerStreamingCall.consume(stream, request, value -> {
+                        synchronized (callbacks) {
+                            if (!end.future().isComplete()) {
+                                listener.onNext(responseFactory.newLeaderResponse(value));
+                            }
+                        }
+                    });
+                }
+            }).onComplete(outcome -> {
+                if (outcome.succeeded()) {
+                    end.tryComplete();
+                } else {
+                    end.tryFail(outcome.cause());
+                }
+            });
+        }
+
+        @Override
+        public synchronized void close() {
+            if (end.tryComplete() && active != null) {
+                active.cancel();
+            }
+        }
     }
 
     @Override

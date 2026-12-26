@@ -27,6 +27,7 @@ import io.vertx.core.AsyncResult;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
+import io.vertx.grpc.client.GrpcClientRequest;
 import io.vertx.grpc.client.GrpcClientRequestProvider;
 import io.vertx.grpc.client.GrpcClientResponse;
 import io.vertx.grpc.client.InvalidStatusException;
@@ -58,10 +59,13 @@ final class ServerStreamingCall<Resp> {
 
     static <Req, Resp> Future<Void> consume(GrpcClientRequestProvider requests, ServiceMethod<Resp, Req> method,
         Req request, MessageHandler<Resp> handler) {
-        return requests.request(method)
-            .compose(stream -> stream.format(WireFormat.PROTOBUF).end(request)
-                .compose(ignored -> stream.response()
-                    .compose(response -> new ServerStreamingCall<>(response, handler).start())));
+        return requests.request(method).compose(stream -> consume(stream, request, handler));
+    }
+
+    static <Req, Resp> Future<Void> consume(GrpcClientRequest<Req, Resp> stream, Req request, MessageHandler<Resp> handler) {
+        return stream.format(WireFormat.PROTOBUF).end(request)
+            .compose(ignored -> stream.response()
+                .compose(response -> new ServerStreamingCall<>(response, handler).start()));
     }
 
     static void notifyListener(Vertx vertx, Future<Void> stream, Consumer<Throwable> onError, Runnable onCompleted) {

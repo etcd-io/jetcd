@@ -134,6 +134,31 @@ class ElectionStreamingTest {
     }
 
     @Test
+    void closingOneObservationLeavesTheOtherActiveUntilShutdown() throws Exception {
+        var first = new CompletableFuture<Void>();
+        var second = new CompletableFuture<Void>();
+        var firstEnd = new CompletableFuture<Throwable>();
+        var secondEnd = new CompletableFuture<Throwable>();
+        var cancelled = new CompletableFuture<Throwable>();
+        try (Client client = startServer(response -> {
+            response.exceptionHandler(cancelled::complete);
+            response.write(proclamation("leader"));
+        })) {
+            var election = client.getElectionClient();
+            var name = TestUtil.bytesOf("election");
+            var handle = election.observeWithCancel(name, listener(value -> first.complete(null), firstEnd::complete));
+            election.observe(name, listener(value -> second.complete(null), secondEnd::complete));
+            CompletableFuture.allOf(first, second).get(5, TimeUnit.SECONDS);
+            handle.close();
+            handle.close();
+            assertThat(firstEnd.get(5, TimeUnit.SECONDS)).isNull();
+            assertThat(cancelled.get(5, TimeUnit.SECONDS)).isInstanceOf(GrpcErrorException.class);
+            assertThat(secondEnd).isNotDone();
+        }
+        assertThat(secondEnd.get(5, TimeUnit.SECONDS)).isNull();
+    }
+
+    @Test
     void reportsServerFailureBeforeAnyProclamation() throws Exception {
         var end = new CompletableFuture<Throwable>();
         var proposals = new AtomicInteger();

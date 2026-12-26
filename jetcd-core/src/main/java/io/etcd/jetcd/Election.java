@@ -65,12 +65,25 @@ public interface Election extends CloseableClient {
 
     /**
      * Delivers election proclamations in order. Callbacks for an observation run serially on worker threads.
+     * Local shutdown completes the listener normally.
      * If a proclamation callback throws, the observation is canceled and the listener receives the error.
      *
      * @param electionName election name
      * @param listener     listener
      */
     void observe(ByteSequence electionName, Listener listener);
+
+    /**
+     * Observe an election until the stream ends or the handle is closed.
+     * Closing the handle completes only this listener, after any running callback.
+     *
+     * @param  electionName election name
+     * @param  listener     listener
+     * @return              the handle for this observation
+     */
+    default CloseableClient observeWithCancel(ByteSequence electionName, Listener listener) {
+        throw new UnsupportedOperationException("Cancellable observations are unavailable");
+    }
 
     /**
      * Resign releases election leadership so other campaigners may acquire
