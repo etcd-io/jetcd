@@ -17,6 +17,7 @@
 package io.etcd.jetcd.impl;
 
 import java.net.URI;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -41,6 +42,20 @@ public class LoadBalancerTest {
     public static final EtcdClusterExtension cluster = EtcdClusterExtension.builder()
         .withNodes(3)
         .build();
+
+    @Test
+    void singleUseEndpointsReachEveryDistinctMember() throws Exception {
+        var members = cluster.clientEndpoints();
+        var iterator = List.of(members.get(0), members.get(0), members.get(1), members.get(2)).iterator();
+        var seen = new HashSet<Long>();
+        try (Client client = Client.builder(() -> iterator).build()) {
+            for (int i = 0; i < members.size(); i++) {
+                var response = client.getKVClient().get(TestUtil.randomByteSequence()).get(5, TimeUnit.SECONDS);
+                seen.add(response.getHeader().getMemberId());
+            }
+        }
+        assertThat(seen).hasSize(members.size());
+    }
 
     @Test
     public void testPickFirstBalancerFactory() throws Exception {

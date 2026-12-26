@@ -17,7 +17,7 @@
 package io.etcd.jetcd;
 
 import java.net.URI;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collection;
 
 import io.etcd.jetcd.resolver.ServiceResolver;
@@ -118,23 +118,24 @@ public interface Client extends AutoCloseable {
      * @return           the builder.
      */
     static ClientBuilder builder(URI... addresses) {
-        String[] addressStrings = Arrays.stream(addresses)
-            .map(URI::toString)
-            .toArray(String[]::new);
-        return new ClientBuilder(ServiceResolvers.endpoints(addressStrings));
+        return new ClientBuilder(ServiceResolvers.endpoints(addresses));
+    }
+
+    /** Creates a client builder for a collection of endpoint URIs. */
+    static ClientBuilder builder(Collection<URI> addresses) {
+        return builder((Iterable<URI>) addresses);
     }
 
     /**
-     * Returns a new {@link ClientBuilder} preconfigured with static addresses from a collection of URIs.
+     * Reads the supplied endpoints once, preserving the first occurrence of each address.
      *
-     * @param  addresses collection of etcd server URIs
-     * @return           the builder.
+     * @param  addresses etcd server URIs
+     * @return           the builder
      */
-    static ClientBuilder builder(Collection<URI> addresses) {
-        String[] addressStrings = addresses.stream()
-            .map(URI::toString)
-            .toArray(String[]::new);
-        return new ClientBuilder(ServiceResolvers.endpoints(addressStrings));
+    static ClientBuilder builder(Iterable<URI> addresses) {
+        var endpoints = new ArrayList<URI>();
+        addresses.forEach(endpoints::add);
+        return new ClientBuilder(ServiceResolvers.Static.create(endpoints));
     }
 
     /**

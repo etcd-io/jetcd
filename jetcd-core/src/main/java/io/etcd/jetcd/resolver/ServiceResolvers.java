@@ -109,6 +109,7 @@ public final class ServiceResolvers {
         public static Static create(List<URI> endpoints) {
             List<SocketAddress> addresses = endpoints.stream()
                 .map(Util::toSocketAddress)
+                .distinct()
                 .collect(Collectors.toList());
 
             AddressResolver<SocketAddress> resolver = AddressResolver.mappingResolver(ignored -> addresses);
