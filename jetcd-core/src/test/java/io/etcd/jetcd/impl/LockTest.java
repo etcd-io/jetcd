@@ -42,6 +42,7 @@ import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.Lock;
 import io.etcd.jetcd.common.exception.LockAlreadyHeldException;
 import io.etcd.jetcd.options.GetOption;
+import io.etcd.jetcd.options.LeaseOption;
 import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 
@@ -144,12 +145,18 @@ public class LockTest {
         var holder = lockClient.lock(lockName, lease).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKey();
         locksToRelease.add(holder);
 
-        assertThat(client.getKVClient().get(holder).get(RPC_TIMEOUT, TimeUnit.SECONDS).getCount()).isEqualTo(1);
+        var current = client.getKVClient().get(holder).get(RPC_TIMEOUT, TimeUnit.SECONDS);
+        assertThat(current.getKvs()).extracting(KeyValue::getLease).containsExactly(lease);
         var next = lockClient.lock(lockName, 0).get(2 * RPC_TIMEOUT, TimeUnit.SECONDS).getKey();
         locksToRelease.add(next);
 
         assertThat(next).isNotEqualTo(holder);
-        assertThat(client.getKVClient().get(holder).get(RPC_TIMEOUT, TimeUnit.SECONDS).getCount()).isZero();
+        var expired = leaseClient.timeToLive(lease, LeaseOption.DEFAULT).get(RPC_TIMEOUT, TimeUnit.SECONDS);
+        assertThat(expired.getTTL()).isEqualTo(-1);
+        var prefix = lockName.concat(ByteSequence.NAMESPACE_DELIMITER);
+        var remaining = client.getKVClient().get(prefix, GetOption.builder().isPrefix(true).build())
+            .get(RPC_TIMEOUT, TimeUnit.SECONDS);
+        assertThat(remaining.getKvs()).extracting(KeyValue::getKey).containsExactly(next);
     }
 
     @ParameterizedTest
