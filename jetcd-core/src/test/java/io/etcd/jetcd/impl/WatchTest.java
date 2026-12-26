@@ -118,15 +118,23 @@ public class WatchTest {
     @MethodSource("parameters")
     public void testMultipleWatch(final Client client) throws Exception {
         final ByteSequence key = randomByteSequence();
-        final CountDownLatch latch = new CountDownLatch(2);
+        final CountDownLatch created = new CountDownLatch(2);
         final ByteSequence value = randomByteSequence();
         final List<WatchResponse> res = Collections.synchronizedList(new ArrayList<>(2));
+        final WatchOption options = WatchOption.builder().withCreateNotify(true).build();
+        final Consumer<WatchResponse> listener = response -> {
+            if (response.isCreatedNotify()) {
+                created.countDown();
+            } else {
+                res.add(response);
+            }
+        };
 
-        try (Watcher w1 = client.getWatchClient().watch(key, res::add);
-            Watcher w2 = client.getWatchClient().watch(key, res::add)) {
+        try (Watcher w1 = client.getWatchClient().watch(key, options, listener);
+            Watcher w2 = client.getWatchClient().watch(key, options, listener)) {
 
+            assertThat(created.await(5, TimeUnit.SECONDS)).as("both watches created before the put").isTrue();
             client.getKVClient().put(key, value).get();
-            latch.await(4, TimeUnit.SECONDS);
 
             await().atMost(TIME_OUT_SECONDS, TimeUnit.SECONDS).untilAsserted(() -> assertThat(res).hasSize(2));
             // Same KV event; headers can differ: see docs/Watch.md ("jetcd: WatchResponse headers and parallel watchers").
