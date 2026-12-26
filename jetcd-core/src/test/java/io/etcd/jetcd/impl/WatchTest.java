@@ -82,7 +82,7 @@ public class WatchTest {
         final AtomicReference<WatchResponse> ref = new AtomicReference<>();
 
         // From client with namespace watch for key. Since client is namespaced it should watch for namespaced key.
-        try (Watcher watcher = nsClient.getWatchClient().watch(key, ref::set)) {
+        try (Watcher watcher = watchAndAwaitCreation(nsClient.getWatchClient(), key, ref::set)) {
             // Using non-namespaced client put namespaced key.
             client.getKVClient().put(nsKey, value).get();
             await().atMost(TIME_OUT_SECONDS, TimeUnit.SECONDS).untilAsserted(() -> assertThat(ref.get()).isNotNull());
@@ -101,7 +101,7 @@ public class WatchTest {
         final ByteSequence value = randomByteSequence();
         final AtomicReference<WatchResponse> ref = new AtomicReference<>();
 
-        try (Watcher watcher = client.getWatchClient().watch(key, ref::set)) {
+        try (Watcher watcher = watchAndAwaitCreation(client.getWatchClient(), key, ref::set)) {
 
             client.getKVClient().put(key, value).get();
 
@@ -118,22 +118,13 @@ public class WatchTest {
     @MethodSource("parameters")
     public void testMultipleWatch(final Client client) throws Exception {
         final ByteSequence key = randomByteSequence();
-        final CountDownLatch created = new CountDownLatch(2);
         final ByteSequence value = randomByteSequence();
         final List<WatchResponse> res = Collections.synchronizedList(new ArrayList<>(2));
-        final WatchOption options = WatchOption.builder().withCreateNotify(true).build();
-        final Consumer<WatchResponse> listener = response -> {
-            if (response.isCreatedNotify()) {
-                created.countDown();
-            } else {
-                res.add(response);
-            }
-        };
+        final Watch watchClient = client.getWatchClient();
 
-        try (Watcher w1 = client.getWatchClient().watch(key, options, listener);
-            Watcher w2 = client.getWatchClient().watch(key, options, listener)) {
+        try (Watcher w1 = watchAndAwaitCreation(watchClient, key, res::add);
+            Watcher w2 = watchAndAwaitCreation(watchClient, key, res::add)) {
 
-            assertThat(created.await(5, TimeUnit.SECONDS)).as("both watches created before the put").isTrue();
             client.getKVClient().put(key, value).get();
 
             await().atMost(TIME_OUT_SECONDS, TimeUnit.SECONDS).untilAsserted(() -> assertThat(res).hasSize(2));
@@ -156,7 +147,7 @@ public class WatchTest {
 
         client.getKVClient().put(key, value).get();
 
-        try (Watcher watcher = client.getWatchClient().watch(key, ref::set)) {
+        try (Watcher watcher = watchAndAwaitCreation(client.getWatchClient(), key, ref::set)) {
             client.getKVClient().delete(key).get();
 
             await().atMost(TIME_OUT_SECONDS, TimeUnit.SECONDS).untilAsserted(() -> assertThat(ref.get()).isNotNull());
@@ -192,7 +183,7 @@ public class WatchTest {
         final ByteSequence value = randomByteSequence();
         final List<WatchResponse> events = Collections.synchronizedList(new ArrayList<>());
 
-        try (Watcher watcher = client.getWatchClient().watch(key, events::add)) {
+        try (Watcher watcher = watchAndAwaitCreation(client.getWatchClient(), key, events::add)) {
             client.getKVClient().put(key, value).get();
             await().atMost(TIME_OUT_SECONDS, TimeUnit.SECONDS).untilAsserted(() -> assertThat(events).isNotEmpty());
         }
@@ -215,8 +206,9 @@ public class WatchTest {
         final AtomicReference<WatchResponse> emptyWatcherEventRef = new AtomicReference<>();
         final AtomicReference<WatchResponse> activeWatcherEventRef = new AtomicReference<>();
 
-        try (Watcher activeWatcher = watchClient.watch(key, activeWatcherEventRef::set);
-            Watcher emptyWatcher = watchClient.watch(key.concat(randomByteSequence()), emptyWatcherEventRef::set)) {
+        try (Watcher activeWatcher = watchAndAwaitCreation(watchClient, key, activeWatcherEventRef::set);
+            Watcher emptyWatcher = watchAndAwaitCreation(watchClient, key.concat(randomByteSequence()),
+                emptyWatcherEventRef::set)) {
             // Check that a requestProgress returns identical revisions initially
             watchClient.requestProgress();
             await().atMost(TIME_OUT_SECONDS, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -301,7 +293,7 @@ public class WatchTest {
             }
         };
 
-        try (Watcher watcher = client.getWatchClient().watch(key, consumer)) {
+        try (Watcher watcher = watchAndAwaitCreation(client.getWatchClient(), key, consumer)) {
             client.getKVClient().put(key, value).get();
 
             await().atMost(TIME_OUT_SECONDS, TimeUnit.SECONDS).untilAsserted(() -> assertThat(ref.get()).isNotNull());
@@ -309,6 +301,27 @@ public class WatchTest {
             assertThat(ref.get()).isNotNull();
             assertThat(ref.get().getKey()).isEqualTo(key);
             assertThat(ref.get().getValue()).isEqualTo(value);
+        }
+    }
+
+    // A watch without a starting revision can miss a write sent before etcd creates the stream.
+    private static Watcher watchAndAwaitCreation(Watch watch, ByteSequence key, Consumer<WatchResponse> listener)
+        throws InterruptedException {
+        CountDownLatch created = new CountDownLatch(1);
+        WatchOption options = WatchOption.builder().withCreateNotify(true).build();
+        Watcher watcher = watch.watch(key, options, response -> {
+            if (response.isCreatedNotify()) {
+                created.countDown();
+            } else {
+                listener.accept(response);
+            }
+        });
+        try {
+            assertThat(created.await(5, TimeUnit.SECONDS)).as("watch creation").isTrue();
+            return watcher;
+        } catch (InterruptedException | AssertionError e) {
+            watcher.close();
+            throw e;
         }
     }
 
