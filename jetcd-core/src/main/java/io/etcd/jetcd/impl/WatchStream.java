@@ -16,6 +16,8 @@
 
 package io.etcd.jetcd.impl;
 
+import java.util.function.BooleanSupplier;
+
 import io.etcd.jetcd.Constants;
 import io.etcd.jetcd.api.WatchGrpcClient;
 import io.etcd.jetcd.api.WatchRequest;
@@ -53,7 +55,7 @@ final class WatchStream {
 
     private GrpcClientRequest<WatchRequest, WatchResponse> request;
     private GrpcClientResponse<WatchRequest, WatchResponse> response;
-    private Runnable invalidateToken;
+    private BooleanSupplier invalidateToken;
     private WatchResponse.Builder pendingFragments;
     private boolean reading;
     private boolean disconnected;
@@ -80,7 +82,7 @@ final class WatchStream {
         }
     }
 
-    private void open(GrpcClientRequest<WatchRequest, WatchResponse> stream, Runnable invalidate) {
+    private void open(GrpcClientRequest<WatchRequest, WatchResponse> stream, BooleanSupplier invalidate) {
         if (disconnected) {
             stream.cancel();
             return;
@@ -100,13 +102,13 @@ final class WatchStream {
         if (disconnected) {
             return;
         }
+        response = stream;
         GrpcStatus status = stream.status();
         if (status != null && status != GrpcStatus.OK) {
             handler.onError(new InvalidStatusException(GrpcStatus.OK, status));
             return;
         }
 
-        response = stream;
         stream.handler(message -> context.runOnContext(v -> receive(message)));
         stream.exceptionHandler(this::reportError);
         stream.endHandler(v -> context.runOnContext(ignored -> {
@@ -148,8 +150,12 @@ final class WatchStream {
         }
     }
 
-    void invalidateToken() {
-        invalidateToken.run();
+    boolean invalidateToken() {
+        return invalidateToken != null && invalidateToken.getAsBoolean();
+    }
+
+    String statusMessage() {
+        return response == null ? null : response.statusMessage();
     }
 
     private void reportError(Throwable error) {

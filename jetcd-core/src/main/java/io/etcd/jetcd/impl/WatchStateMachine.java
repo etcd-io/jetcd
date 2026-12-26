@@ -191,14 +191,7 @@ final class WatchStateMachine {
      * Called when the stream ends normally.
      */
     void streamEnded() {
-        if (state instanceof State.Watching || state instanceof State.Subscribing || state instanceof State.Connecting) {
-            State oldState = state;
-            state = new State.Reconnecting();
-            handler.onStateChange(oldState, state);
-            handler.onReconnect();
-        } else if (!(state instanceof State.Closed) && !(state instanceof State.Reconnecting)) {
-            handler.onError(new IllegalStateException("streamEnded() called in state: " + state));
-        }
+        close();
     }
 
     /**

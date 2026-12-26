@@ -27,12 +27,15 @@ import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.common.exception.Exceptions;
 import io.etcd.jetcd.grpc.GrpcService;
 import io.etcd.jetcd.options.WatchOption;
+import io.etcd.jetcd.support.Errors;
 import io.etcd.jetcd.support.Responses;
 import io.etcd.jetcd.watch.WatchResponse;
 import io.etcd.jetcd.watch.WatchState;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
+import io.vertx.grpc.client.InvalidStatusException;
 import io.vertx.grpc.common.GrpcStatus;
+import io.vertx.grpc.common.MessageSizeOverflowException;
 
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newClosedWatchClientException;
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.toEtcdException;
@@ -321,8 +324,11 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
 
         switch (responseProcessor.process(response)) {
             case WatchResponseProcessor.Result.AuthError() -> {
-                watchStream.invalidateToken();
-                stateMachine.streamError(toEtcdException(GrpcStatus.CANCELLED));
+                if (watchStream.invalidateToken()) {
+                    stateMachine.streamError(toEtcdException(GrpcStatus.CANCELLED));
+                } else {
+                    stateMachine.watchCanceled(toEtcdException(GrpcStatus.PERMISSION_DENIED, response.getCancelReason(), null));
+                }
             }
             case WatchResponseProcessor.Result.Created(long rev, boolean shouldNotify) -> {
                 // Only a live watch needs an initial revision. Replay can still follow this acknowledgment.
@@ -350,13 +356,26 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
 
     @Override
     public void onEnd() {
-        streamFailure = toEtcdException(GrpcStatus.UNAVAILABLE);
         stateMachine.streamEnded();
     }
 
     @Override
     public void onError(Throwable error) {
-        stateMachine.streamError(error);
+        if (error instanceof MessageSizeOverflowException) {
+            stateMachine.watchCanceled(toEtcdException(GrpcStatus.RESOURCE_EXHAUSTED, error.getMessage(), error));
+        } else if (error instanceof InvalidStatusException failure) {
+            var status = failure.actualStatus();
+            String message = watchStream.statusMessage();
+            var cause = toEtcdException(status, message, error);
+            boolean refresh = Errors.isRefreshableAuthError(status, message) && watchStream.invalidateToken();
+            if (!refresh && Errors.isHaltError(status)) {
+                stateMachine.watchCanceled(cause);
+            } else {
+                stateMachine.streamError(cause);
+            }
+        } else {
+            stateMachine.streamError(error);
+        }
     }
 
     @Override

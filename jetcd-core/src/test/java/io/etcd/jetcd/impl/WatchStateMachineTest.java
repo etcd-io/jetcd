@@ -76,9 +76,9 @@ class WatchStateMachineTest {
         stateMachine.watchCreated();
         handler.clear();
 
-        // Stream ends
-        stateMachine.streamEnded();
-        assertThat(handler.events).containsExactly("onStateChange", "onReconnect");
+        // Transport failure
+        stateMachine.streamError(new RuntimeException("connection lost"));
+        assertThat(handler.events).containsExactly("onError", "onStateChange", "onReconnect");
         assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Reconnecting.class);
 
         // Reconnect succeeds
@@ -110,7 +110,7 @@ class WatchStateMachineTest {
         stateMachine.start();
         stateMachine.streamReady();
         stateMachine.watchCreated();
-        stateMachine.streamEnded();
+        stateMachine.streamError(new RuntimeException("connection lost"));
         handler.clear();
 
         // Reconnect fails
@@ -165,7 +165,7 @@ class WatchStateMachineTest {
         stateMachine.start();
         stateMachine.streamReady();
         stateMachine.watchCreated();
-        stateMachine.streamEnded();
+        stateMachine.streamError(new RuntimeException("connection lost"));
         handler.clear();
 
         stateMachine.close();
@@ -247,8 +247,8 @@ class WatchStateMachineTest {
 
         // Stream can end before fully connected
         stateMachine.streamEnded();
-        assertThat(handler.events).containsExactly("onStateChange", "onReconnect");
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Reconnecting.class);
+        assertThat(handler.events).containsExactly("onStateChange", "onClose");
+        assertThat(stateMachine.isClosed()).isTrue();
     }
 
     @Test
@@ -258,8 +258,8 @@ class WatchStateMachineTest {
         handler.clear();
 
         stateMachine.streamEnded();
-        assertThat(handler.events).containsExactly("onStateChange", "onReconnect");
-        assertThat(stateMachine.currentState()).isInstanceOf(WatchStateMachine.State.Reconnecting.class);
+        assertThat(handler.events).containsExactly("onStateChange", "onClose");
+        assertThat(stateMachine.isClosed()).isTrue();
     }
 
     /**

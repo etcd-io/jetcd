@@ -28,12 +28,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
 import io.etcd.jetcd.Watch;
+import io.etcd.jetcd.common.exception.ErrorCode;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.test.EtcdConstants;
@@ -46,12 +48,13 @@ import io.vertx.core.VerticleBase;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
 import io.vertx.core.http.HttpConnection;
-import io.vertx.core.streams.WriteStream;
 import io.vertx.grpc.common.GrpcMessageDecoder;
 import io.vertx.grpc.common.GrpcMessageEncoder;
+import io.vertx.grpc.common.GrpcStatus;
 import io.vertx.grpc.common.MessageSizeOverflowException;
 import io.vertx.grpc.common.ServiceMethod;
 import io.vertx.grpc.server.GrpcServer;
+import io.vertx.grpc.server.GrpcServerResponse;
 
 import com.google.protobuf.ByteString;
 
@@ -221,6 +224,37 @@ class WatchReconnectRevisionTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(names = { "OK", "ABORTED", "PERMISSION_DENIED" })
+    void terminalStreamStatusClosesWatcherOnce(GrpcStatus status) throws Exception {
+        var vertx = Vertx.vertx();
+        BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
+        BlockingQueue<WatchResponse> responses = new LinkedBlockingQueue<>();
+        BlockingQueue<Throwable> errors = new LinkedBlockingQueue<>();
+        BlockingQueue<Boolean> completed = new LinkedBlockingQueue<>();
+        var option = WatchOption.builder().withCreateNotify(true).build();
+        try (Client client = startServer(vertx, subscriptions).build()) {
+            var watcher = client.getWatchClient().watch(TestUtil.bytesOf("key"), option, responses::add, errors::add,
+                () -> completed.add(true));
+            var subscription = nextSubscription(subscriptions, 0);
+            acknowledge(subscription, responses, 10);
+            await(subscription.stream().status(status).end());
+            assertThat(completed.poll(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(watcher.isClosed()).isTrue();
+            if (status == GrpcStatus.OK) {
+                assertThat(errors).isEmpty();
+            } else {
+                assertThat(errors).singleElement().isInstanceOfSatisfying(EtcdException.class,
+                    e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.valueOf(status.name())));
+            }
+            watcher.close();
+            assertThat(subscriptions.poll(750, TimeUnit.MILLISECONDS)).isNull();
+            assertThat(completed).isEmpty();
+        } finally {
+            await(vertx.close());
+        }
+    }
+
     @Test
     void rejectsWatchMessagesAboveTheConfiguredInboundSize() throws Exception {
         var vertx = Vertx.vertx();
@@ -237,6 +271,7 @@ class WatchReconnectRevisionTest {
             writeEvent(subscription, key, 11, false);
             assertThat(error.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(MessageSizeOverflowException.class);
             assertThat(responses).isEmpty();
+            assertThat(watcher.isClosed()).isTrue();
             watcher.closeAsync().get(5, TimeUnit.SECONDS);
         } finally {
             await(vertx.close());
@@ -463,6 +498,7 @@ class WatchReconnectRevisionTest {
     }
 
     private record Subscription(io.etcd.jetcd.api.WatchCreateRequest request,
-        WriteStream<io.etcd.jetcd.api.WatchResponse> stream, HttpConnection connection, String requireLeader) {
+        GrpcServerResponse<io.etcd.jetcd.api.WatchRequest, io.etcd.jetcd.api.WatchResponse> stream, HttpConnection connection,
+        String requireLeader) {
     }
 }

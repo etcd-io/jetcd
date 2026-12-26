@@ -66,6 +66,11 @@ watcher.close();
 
 ## Reconnection
 
+A clean server end closes the watcher and delivers `onCompleted` once. A terminal
+status such as `PERMISSION_DENIED` or an oversized response delivers `onError`
+before completion. To resume after an oversized message, raise the inbound limit
+or request fragmented responses and start a new watch from the pending revision.
+
 After a transport failure, the watcher waits for pending callbacks before it
 resubscribes. The retry budget covers failures up to the server's creation
 acknowledgement. A successful acknowledgement resets that budget. The defaults
