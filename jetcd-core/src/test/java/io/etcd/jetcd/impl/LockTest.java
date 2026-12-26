@@ -39,6 +39,7 @@ import io.etcd.jetcd.Client;
 import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.Lock;
+import io.etcd.jetcd.common.exception.LockAlreadyHeldException;
 import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 
@@ -202,6 +203,30 @@ public class LockTest {
         } finally {
             leaseClient.revoke(contenderLease).get(RPC_TIMEOUT, TimeUnit.SECONDS);
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    void tryLockPreservesBlockingWaiters(boolean useNamespace) throws Exception {
+        initializeLockClient(useNamespace);
+        assertThrows(IllegalArgumentException.class, () -> lockClient.tryLock(lockName, 0));
+        long first = grantLease(LONG_LEASE_TTL);
+        long second = grantLease(LONG_LEASE_TTL);
+        var owner = lockClient.tryLock(lockName, first).get(RPC_TIMEOUT, TimeUnit.SECONDS);
+        assertThat(lockClient.lock(lockName, first).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKey()).isEqualTo(owner.getKey());
+        var waiting = lockClient.lock(lockName, second);
+        var prefix = lockName.concat(ByteSequence.NAMESPACE_DELIMITER);
+        var range = GetOption.builder().isPrefix(true).build();
+        await().atMost(RPC_TIMEOUT, TimeUnit.SECONDS).untilAsserted(
+            () -> assertThat(client.getKVClient().get(prefix, range).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKvs()).hasSize(2));
+        var error = assertThrows(ExecutionException.class,
+            () -> lockClient.tryLock(lockName, second).get(RPC_TIMEOUT, TimeUnit.SECONDS));
+        assertThat(error).hasCauseInstanceOf(LockAlreadyHeldException.class);
+        lockClient.unlock(owner.getKey()).get(RPC_TIMEOUT, TimeUnit.SECONDS);
+        var acquired = waiting.get(RPC_TIMEOUT, TimeUnit.SECONDS);
+        locksToRelease.add(acquired.getKey());
+        assertThat(lockClient.tryLock(lockName, second).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKey())
+            .isEqualTo(acquired.getKey());
     }
 
     @Test
