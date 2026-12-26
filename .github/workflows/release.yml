@@ -1,0 +1,27 @@
+name: Create GitHub release
+
+on:
+  push:
+    tags:
+      - "jetcd-*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create release from the pushed tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          args=(--verify-tag --generate-notes)
+          case "${TAG,,}" in
+            *-alpha*|*-beta*|*-rc*) args+=(--prerelease) ;;
+          esac
+          gh release create "$TAG" "${args[@]}"

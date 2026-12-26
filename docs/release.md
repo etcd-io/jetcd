@@ -34,7 +34,12 @@ Pushes to main publish snapshots after the shared etcd test matrix passes. Pull 
 
 ## Publish a Release
 
-Create the release tag with `./gradlew release`. From the tagged commit, set `JRELEASER_MAVENCENTRAL_USERNAME` and `JRELEASER_MAVENCENTRAL_PASSWORD` to the two parts of a Central Portal token. Provide the armored signing keys and passphrase through `JRELEASER_GPG_PUBLIC_KEY`, `JRELEASER_GPG_SECRET_KEY`, and `JRELEASER_GPG_PASSPHRASE`, then run:
+Create the release tag with `./gradlew release`. Pushing a `jetcd-*` tag creates
+a GitHub release with generated notes. Tags with `-alpha`, `-beta` or `-rc`
+suffixes are marked as prereleases. The workflow only publishes release notes.
+Maven artifacts still require the separate signed deployment below.
+
+From the tagged commit, set `JRELEASER_MAVENCENTRAL_USERNAME` and `JRELEASER_MAVENCENTRAL_PASSWORD` to the two parts of a Central Portal token. Provide the armored signing keys and passphrase through `JRELEASER_GPG_PUBLIC_KEY`, `JRELEASER_GPG_SECRET_KEY`, and `JRELEASER_GPG_PASSPHRASE`, then run:
 
 ```bash
 ./gradlew publishRelease
