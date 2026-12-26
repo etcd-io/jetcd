@@ -17,6 +17,7 @@
 package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Lock;
@@ -66,10 +67,22 @@ final class LockImpl extends Impl implements Lock {
             .setLease(leaseId)
             .build();
 
-        return execute(
+        return executeCancellable(
             () -> stubWithLeader().lock(request),
             response -> new LockResponse(response, namespace),
-            Errors::isRetryableForSafeRedoOp);
+            Errors::isRetryableForSafeRedoOp,
+            Function.identity(),
+            () -> removeCancelledWaiter(name, leaseId, ByteSequence.EMPTY),
+            response -> unlockAfterCancellation(response.getKey()));
+    }
+
+    @SuppressWarnings("FutureReturnValueIgnored")
+    private void unlockAfterCancellation(ByteSequence lockKey) {
+        unlock(lockKey).whenComplete((response, error) -> {
+            if (error != null) {
+                logger().warn("failed to unlock {} after the lock wait was cancelled", lockKey, error);
+            }
+        });
     }
 
     @Override

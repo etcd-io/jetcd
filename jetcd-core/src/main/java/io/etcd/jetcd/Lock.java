@@ -30,13 +30,21 @@ public interface Lock extends CloseableClient {
     /**
      * Acquire a lock with the given name.
      *
+     * <p>
+     * Cancelling the returned future or letting it time out with {@code orTimeout} or
+     * {@code completeOnTimeout} aborts the lock RPC. A timed
+     * {@link CompletableFuture#get(long, java.util.concurrent.TimeUnit)} only limits the caller's wait.
+     * If you stop waiting, cancel the original future. If acquisition already succeeded, release the lock.
+     * Cleanup is best effort. Use a separate, explicit lease for each independent attempt so you
+     * can revoke it if necessary without affecting another lock.
+     *
      * @param  name
      *                 the identifier for the distributed shared lock to be acquired.
      * @param  leaseId
      *                 the ID of the lease that will be attached to ownership of the
      *                 lock. If the lease expires or is revoked and currently holds the
      *                 lock, the lock is automatically released. Calls to Lock with the
-     *                 same lease will be treated as a single acquistion; locking twice
+     *                 same lease will be treated as a single acquisition. Locking twice
      *                 with the same lease is a no-op.
      * @return         the lock response
      */
