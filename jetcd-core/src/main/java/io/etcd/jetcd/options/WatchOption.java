@@ -370,7 +370,7 @@ public record WatchOption(
         /**
          * Sets the maximum number of reconnection attempts before giving up.
          *
-         * @param  maxReconnectAttempts the maximum number of attempts (default: 10)
+         * @param  maxReconnectAttempts the maximum number of attempts, or -1 for unlimited retries (default: 10)
          * @return                      builder
          */
         public Builder withMaxReconnectAttempts(int maxReconnectAttempts) {

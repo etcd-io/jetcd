@@ -64,6 +64,8 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
     private WatchStream watchStream;
     private boolean callbackRunning;
     private boolean reconnectReady;
+    private CompletableFuture<Void> subscription;
+    private Throwable streamFailure;
     private boolean pendingProgressRequest;
     private long revision;
 
@@ -203,7 +205,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
 
     private void handleConnect() {
         watchStream = new WatchStream(grpcService, context, this);
-        watchStream.connect();
+        watchStream.connect(option.withRequireLeader());
     }
 
     private void handleSubscribe() {
@@ -214,6 +216,10 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
     }
 
     private void handleReady() {
+        if (subscription != null) {
+            subscription.complete(null);
+            subscription = null;
+        }
         readyFuture.complete(null);
 
         // Send pending progress request if one was queued
@@ -227,24 +233,47 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
     }
 
     private void handleReconnect() {
-        reconnectionManager.attemptReconnection(
-            this::disconnect,
-            new WatchReconnectionManager.ReconnectionCallback() {
-                @Override
-                public void onReconnectSucceeded() {
-                    reconnectReady = true;
-                    advance();
-                }
+        var ignored = disconnect();
+        if (subscription != null) {
+            var failed = subscription;
+            subscription = null;
+            failed.completeExceptionally(streamFailure);
+            streamFailure = null;
+            return;
+        }
+        // Count the original failure so the first replacement also observes the backoff.
+        reconnectionManager.attemptReconnection(this::resubscribe, new WatchReconnectionManager.ReconnectionCallback() {
+            @Override
+            public void onReconnectSucceeded() {
+                // handleReady already transitioned the watcher to Watching.
+            }
 
-                @Override
-                public void onReconnectFailed(Throwable error) {
-                    stateMachine.reconnectFailed(error);
-                }
-            });
+            @Override
+            public void onReconnectFailed(Throwable error) {
+                stateMachine.reconnectFailed(error);
+            }
+        });
+    }
+
+    private CompletableFuture<Void> resubscribe() {
+        if (streamFailure != null) {
+            Throwable failure = streamFailure;
+            streamFailure = null;
+            return CompletableFuture.failedFuture(failure);
+        }
+        var attempt = new CompletableFuture<Void>();
+        subscription = attempt;
+        reconnectReady = true;
+        advance();
+        return attempt;
     }
 
     private void handleClose() {
         reconnectionManager.cancelReconnection();
+        if (subscription != null) {
+            subscription.cancel(false);
+            subscription = null;
+        }
 
         readyFuture.completeExceptionally(newClosedWatchClientException());
         disconnect().onComplete(result -> context.runOnContext(ignored -> {
@@ -259,7 +288,11 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
     private void handleError(Throwable error) {
         EtcdException etcdException = toEtcdException(error);
         notifyListener(() -> listener.onError(etcdException));
-        readyFuture.completeExceptionally(error);
+        if (stateMachine.isClosed()) {
+            readyFuture.completeExceptionally(error);
+        } else {
+            streamFailure = error;
+        }
     }
 
     private void handleStateChange(WatchStateMachine.State oldState, WatchStateMachine.State newState) {
@@ -317,6 +350,7 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
 
     @Override
     public void onEnd() {
+        streamFailure = toEtcdException(GrpcStatus.UNAVAILABLE);
         stateMachine.streamEnded();
     }
 

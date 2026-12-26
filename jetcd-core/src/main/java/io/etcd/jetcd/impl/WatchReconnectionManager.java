@@ -18,6 +18,7 @@ package io.etcd.jetcd.impl;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import io.etcd.jetcd.common.exception.Exceptions;
 import io.etcd.jetcd.common.vertx.Failsafe;
@@ -26,7 +27,6 @@ import io.etcd.jetcd.watch.RetryContext;
 import io.vertx.core.Context;
 
 import dev.failsafe.RetryPolicy;
-import dev.failsafe.function.CheckedRunnable;
 
 /**
  * Manages reconnection attempts for watch connections using exponential backoff.
@@ -99,11 +99,11 @@ final class WatchReconnectionManager {
      * Attempts reconnection with retry logic.
      * If a reconnection is already in progress, this is a no-op.
      *
-     * @param  disconnectAction     action to run before reconnecting (e.g., cleanup)
+     * @param  subscribe            action completing when the subscription is acknowledged
      * @param  callback             callback for reconnection result
      * @throws NullPointerException if callback is null
      */
-    void attemptReconnection(CheckedRunnable disconnectAction, ReconnectionCallback callback) {
+    void attemptReconnection(Supplier<CompletableFuture<Void>> subscribe, ReconnectionCallback callback) {
         java.util.Objects.requireNonNull(callback, "callback cannot be null");
 
         if (reconnectFuture != null && !reconnectFuture.isDone()) {
@@ -112,7 +112,7 @@ final class WatchReconnectionManager {
 
         var attempt = dev.failsafe.Failsafe.with(retryPolicy)
             .with(Failsafe.vertxScheduler(context))
-            .runAsync(disconnectAction);
+            .getStageAsync(() -> subscribe.get());
         reconnectFuture = attempt;
         // The original future owns cancellation and identifies which attempt completed.
         @SuppressWarnings("ReferenceEquality")

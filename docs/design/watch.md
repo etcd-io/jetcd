@@ -66,5 +66,17 @@ watcher.close();
 
 ## Reconnection
 
-- Exponential backoff on failures
-- Auth token refresh on token errors
+After a transport failure, the watcher waits for pending callbacks before it
+resubscribes. The retry budget covers failures up to the server's creation
+acknowledgement. A successful acknowledgement resets that budget. The defaults
+are 10 retries with exponential backoff from 500 ms to 30 seconds and 250 ms
+of jitter. Use `withMaxReconnectAttempts(-1)` for unlimited retries.
+
+`watchAsync` stays pending through transient failures until the server confirms
+the subscription. An error notification can therefore be followed by events.
+Closing the watcher or the watch client cancels pending retries.
+
+Set `withRequireLeader(true)` to send the etcd `hasleader` header on the
+original and replacement streams. This lets etcd signal loss of leadership so
+the client can retry instead of remaining attached to an isolated member.
+Authentication errors invalidate the token used by that watch before reconnecting.

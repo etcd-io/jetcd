@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -78,7 +79,7 @@ public class WatchReconnectionManagerTest {
 
         manager.attemptReconnection(
             () -> {
-                // Successful disconnect - no exception
+                return CompletableFuture.completedFuture(null);
             },
             new WatchReconnectionManager.ReconnectionCallback() {
                 @Override
@@ -122,7 +123,7 @@ public class WatchReconnectionManagerTest {
                 if (attempt < 3) {
                     throw new RuntimeException("Simulated failure " + attempt);
                 }
-                // Third attempt succeeds
+                return CompletableFuture.completedFuture(null);
             },
             new WatchReconnectionManager.ReconnectionCallback() {
                 @Override
@@ -207,6 +208,7 @@ public class WatchReconnectionManagerTest {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
+                return CompletableFuture.completedFuture(null);
             },
             new WatchReconnectionManager.ReconnectionCallback() {
                 @Override
@@ -224,7 +226,10 @@ public class WatchReconnectionManagerTest {
 
         // Immediately try second reconnection - should be ignored
         manager.attemptReconnection(
-            () -> disconnectCount.incrementAndGet(),
+            () -> {
+                disconnectCount.incrementAndGet();
+                return CompletableFuture.completedFuture(null);
+            },
             new WatchReconnectionManager.ReconnectionCallback() {
                 @Override
                 public void onReconnectSucceeded() {
@@ -444,8 +449,9 @@ public class WatchReconnectionManagerTest {
             () -> {
                 int attempt = disconnectAttempts.incrementAndGet();
                 if (attempt < 5) {
-                    throw new RuntimeException("Simulated failure " + attempt);
+                    return CompletableFuture.failedFuture(new RuntimeException("Simulated failure " + attempt));
                 }
+                return CompletableFuture.completedFuture(null);
             },
             new WatchReconnectionManager.ReconnectionCallback() {
                 @Override
@@ -487,6 +493,33 @@ public class WatchReconnectionManagerTest {
             .build();
 
         assertThat(optionWithJitter.reconnectJitter()).isEqualTo(Duration.ofMillis(250));
+    }
+
+    @Test
+    void unlimitedRetriesHaveNoFinalAttempt() throws Exception {
+        var option = WatchOption.builder().withMaxReconnectAttempts(-1)
+            .withInitialReconnectDelay(Duration.ofMillis(10)).withMaxReconnectDelay(Duration.ofMillis(20))
+            .withReconnectJitter(Duration.ofMillis(1)).build();
+        var last = new AtomicReference<RetryContext>();
+        var manager = new WatchReconnectionManager(vertx.getOrCreateContext(), option, last::set, stateMachine);
+        var attempts = new AtomicInteger();
+        var ready = new CompletableFuture<Void>();
+        manager.attemptReconnection(() -> attempts.incrementAndGet() <= 12
+            ? CompletableFuture.failedFuture(new IllegalStateException("disconnected"))
+            : CompletableFuture.completedFuture(null), new WatchReconnectionManager.ReconnectionCallback() {
+                @Override
+                public void onReconnectSucceeded() {
+                    ready.complete(null);
+                }
+
+                @Override
+                public void onReconnectFailed(Throwable error) {
+                    ready.completeExceptionally(error);
+                }
+            });
+        ready.get(5, TimeUnit.SECONDS);
+        assertThat(attempts).hasValue(13);
+        assertThat(last.get().isLastAttempt()).isFalse();
     }
 
     @Test

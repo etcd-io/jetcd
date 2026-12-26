@@ -54,7 +54,7 @@ public record RetryContext(
      * @return true if this is the last attempt
      */
     public boolean isLastAttempt() {
-        return attemptCount >= maxAttempts;
+        return maxAttempts >= 0 && attemptCount >= maxAttempts;
     }
 
     /**

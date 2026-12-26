@@ -100,6 +100,69 @@ class WatchReconnectRevisionTest {
     }
 
     @Test
+    void retriesUntilAcknowledgedAndPreservesLeaderRequirement() throws Exception {
+        var vertx = Vertx.vertx();
+        BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
+        BlockingQueue<WatchResponse> responses = new LinkedBlockingQueue<>();
+        var option = WatchOption.builder().withRequireLeader(true).withCreateNotify(true).withMaxReconnectAttempts(2).build();
+        try (Client client = startServer(vertx, subscriptions).build()) {
+            var ready = client.getWatchClient().watchAsync(TestUtil.bytesOf("key"), option, Watch.listener(responses::add));
+            for (int i = 0; i < 2; i++) {
+                var failed = nextSubscription(subscriptions, 0);
+                assertThat(failed.requireLeader()).isEqualTo("true");
+                await(failed.connection().close());
+            }
+            var third = nextSubscription(subscriptions, 0);
+            assertThat(ready).isNotDone();
+            assertThat(third.requireLeader()).isEqualTo("true");
+            acknowledge(third, responses, 10);
+            ready.get(5, TimeUnit.SECONDS).close();
+        } finally {
+            await(vertx.close());
+        }
+    }
+
+    @Test
+    void closingWatchClientFromErrorCallbackStopsReconnection() throws Exception {
+        var vertx = Vertx.vertx();
+        BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
+        var completed = new CompletableFuture<Void>();
+        try (Client client = startServer(vertx, subscriptions).build()) {
+            var watches = client.getWatchClient();
+            var watcher = watches.watch(TestUtil.bytesOf("key"), response -> {
+            }, error -> watches.close(),
+                () -> completed.complete(null));
+            await(nextSubscription(subscriptions, 0).connection().close());
+            completed.get(5, TimeUnit.SECONDS);
+            assertThat(watcher.isClosed()).isTrue();
+            assertThat(subscriptions.poll(1, TimeUnit.SECONDS)).isNull();
+        } finally {
+            await(vertx.close());
+        }
+    }
+
+    @Test
+    void exhaustedReconnectBudgetStopsNewSubscriptions() throws Exception {
+        var vertx = Vertx.vertx();
+        BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
+        var option = WatchOption.builder().withMaxReconnectAttempts(1).build();
+        var completed = new CompletableFuture<Void>();
+        try (Client client = startServer(vertx, subscriptions).build();
+            var watcher = client.getWatchClient().watch(TestUtil.bytesOf("key"), option,
+                response -> {
+                }, error -> {
+                }, () -> completed.complete(null))) {
+            await(nextSubscription(subscriptions, 0).connection().close());
+            await(nextSubscription(subscriptions, 0).connection().close());
+            completed.get(5, TimeUnit.SECONDS);
+            assertThat(watcher.isClosed()).isTrue();
+            assertThat(subscriptions).isEmpty();
+        } finally {
+            await(vertx.close());
+        }
+    }
+
+    @Test
     void progressResumesAfterTheConfirmedRevision() throws Exception {
         var vertx = Vertx.vertx();
         BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
@@ -335,7 +398,8 @@ class WatchReconnectRevisionTest {
 
         var grpcServer = GrpcServer.server(vertx).callHandler(method, request -> request.handler(message -> {
             if (message.hasCreateRequest()) {
-                subscriptions.add(new Subscription(message.getCreateRequest(), request.response(), request.connection()));
+                subscriptions.add(new Subscription(message.getCreateRequest(), request.response(), request.connection(),
+                    request.headers().get("hasleader")));
             }
         }));
         var range = io.etcd.jetcd.api.KVGrpcClient.Range;
@@ -399,6 +463,6 @@ class WatchReconnectRevisionTest {
     }
 
     private record Subscription(io.etcd.jetcd.api.WatchCreateRequest request,
-        WriteStream<io.etcd.jetcd.api.WatchResponse> stream, HttpConnection connection) {
+        WriteStream<io.etcd.jetcd.api.WatchResponse> stream, HttpConnection connection, String requireLeader) {
     }
 }

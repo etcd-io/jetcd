@@ -16,6 +16,7 @@
 
 package io.etcd.jetcd.impl;
 
+import io.etcd.jetcd.Constants;
 import io.etcd.jetcd.api.WatchGrpcClient;
 import io.etcd.jetcd.api.WatchRequest;
 import io.etcd.jetcd.api.WatchResponse;
@@ -63,11 +64,16 @@ final class WatchStream {
         this.handler = handler;
     }
 
-    void connect() {
+    void connect(boolean requireLeader) {
         try {
             grpcService.auth()
                 .request(WatchGrpcClient.Watch)
-                .onSuccess(result -> context.runOnContext(v -> open(result.request(), result::invalidateToken)))
+                .onSuccess(result -> context.runOnContext(v -> {
+                    if (requireLeader) {
+                        result.request().headers().set(Constants.REQUIRE_LEADER_KEY, Constants.REQUIRE_LEADER_VALUE);
+                    }
+                    open(result.request(), result::invalidateToken);
+                }))
                 .onFailure(this::reportError);
         } catch (RuntimeException error) {
             reportError(error);
@@ -105,7 +111,12 @@ final class WatchStream {
         stream.exceptionHandler(this::reportError);
         stream.endHandler(v -> context.runOnContext(ignored -> {
             if (!disconnected) {
-                handler.onEnd();
+                var finalStatus = stream.status();
+                if (finalStatus != null && finalStatus != GrpcStatus.OK) {
+                    handler.onError(new InvalidStatusException(GrpcStatus.OK, finalStatus));
+                } else {
+                    handler.onEnd();
+                }
             }
         }));
         handler.onReadStreamReady();

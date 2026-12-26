@@ -28,6 +28,7 @@ import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.common.exception.Exceptions;
 import io.etcd.jetcd.grpc.GrpcService;
 import io.etcd.jetcd.options.WatchOption;
+import io.vertx.core.Context;
 
 import static io.etcd.jetcd.common.exception.EtcdExceptionFactory.newClosedWatchClientException;
 
@@ -88,11 +89,15 @@ final class WatchClient extends AbstractClient implements Watch {
         }
 
         try {
-            CompletableFuture.allOf(
-                watchers.stream()
-                    .map(watcher -> watcher.closeAsync().thenCompose(ignored -> watcher.callbacksClosed()))
-                    .toArray(CompletableFuture[]::new))
-                .get(CLOSE_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            // A listener can close the watch client. Do not wait for that callback to return.
+            boolean fromVertx = Context.isOnVertxThread();
+            var closing = CompletableFuture.allOf(watchers.stream()
+                .map(watcher -> fromVertx ? watcher.closeAsync()
+                    : watcher.closeAsync().thenCompose(ignored -> watcher.callbacksClosed()))
+                .toArray(CompletableFuture[]::new));
+            if (!Context.isOnEventLoopThread()) {
+                closing.get(CLOSE_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
