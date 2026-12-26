@@ -50,6 +50,7 @@ import io.vertx.core.ThreadingModel;
 import io.vertx.core.VerticleBase;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.grpc.common.GrpcMessageDecoder;
 import io.vertx.grpc.common.GrpcMessageEncoder;
@@ -220,7 +221,7 @@ class WatchReconnectRevisionTest {
 
     @Test
     void queuedProgressRequestsCoalesceAndAdvanceTheResumeRevision() throws Exception {
-        var vertx = Vertx.vertx();
+        var vertx = Vertx.vertx(new VertxOptions().setEventLoopPoolSize(1));
         BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
         BlockingQueue<WatchResponse> responses = new LinkedBlockingQueue<>();
         var option = WatchOption.builder().withCreateNotify(true).withProgressNotify(true).build();
@@ -229,11 +230,11 @@ class WatchReconnectRevisionTest {
             var initial = nextSubscription(subscriptions, 0);
             watcher.requestProgress();
             watcher.requestProgress();
-            assertThat(responses.poll(200, TimeUnit.MILLISECONDS)).isNull();
+            assertThat(initial.progressRequestCount()).isZero();
 
             acknowledge(initial, responses, 10);
             assertThat(nextResponse(responses).isProgressNotify()).isTrue();
-            assertThat(responses.poll(200, TimeUnit.MILLISECONDS)).isNull();
+            assertThat(initial.progressRequestCount()).isOne();
             await(initial.connection().close());
             acknowledge(nextSubscription(subscriptions, 26), responses, 30);
             assertThat(watcher.isClosed()).isFalse();
@@ -487,15 +488,19 @@ class WatchReconnectRevisionTest {
             clientMethod.serviceName(), clientMethod.methodName(), clientMethod.cardinality(), GrpcMessageEncoder.encoder(),
             GrpcMessageDecoder.decoder(io.etcd.jetcd.api.WatchRequest.getDefaultInstance()));
 
-        var grpcServer = GrpcServer.server(vertx).callHandler(method, request -> request.handler(message -> {
-            if (message.hasCreateRequest()) {
-                subscriptions.add(new Subscription(message.getCreateRequest(), request.response(), request.connection(),
-                    request.headers().get("hasleader")));
-            } else if (message.hasProgressRequest()) {
-                request.response().write(io.etcd.jetcd.api.WatchResponse.newBuilder().setWatchId(1)
-                    .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(25)).build());
-            }
-        }));
+        var grpcServer = GrpcServer.server(vertx).callHandler(method, request -> {
+            var progressRequests = new AtomicInteger();
+            request.handler(message -> {
+                if (message.hasCreateRequest()) {
+                    subscriptions.add(new Subscription(message.getCreateRequest(), request.response(), request.connection(),
+                        request.headers().get("hasleader"), progressRequests));
+                } else if (message.hasProgressRequest()) {
+                    progressRequests.incrementAndGet();
+                    request.response().write(io.etcd.jetcd.api.WatchResponse.newBuilder().setWatchId(1)
+                        .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(25)).build());
+                }
+            });
+        });
         var range = io.etcd.jetcd.api.KVGrpcClient.Range;
         ServiceMethod<io.etcd.jetcd.api.RangeRequest, io.etcd.jetcd.api.RangeResponse> rangeMethod = ServiceMethod.server(
             range.serviceName(), range.methodName(), range.cardinality(), GrpcMessageEncoder.encoder(),
@@ -558,6 +563,12 @@ class WatchReconnectRevisionTest {
 
     private record Subscription(io.etcd.jetcd.api.WatchCreateRequest request,
         GrpcServerResponse<io.etcd.jetcd.api.WatchRequest, io.etcd.jetcd.api.WatchResponse> stream, HttpConnection connection,
-        String requireLeader) {
+        String requireLeader, AtomicInteger progressRequests) {
+
+        int progressRequestCount() throws Exception {
+            // On the shared event loop, the HTTP/2 ping reply follows earlier client writes.
+            await(connection.ping(Buffer.buffer().appendLong(0)));
+            return progressRequests.get();
+        }
     }
 }
