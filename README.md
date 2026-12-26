@@ -9,9 +9,28 @@ jetcd is the official Java client for [etcd](https://github.com/etcd-io/etcd) v3
 
 ## Requirements
 
-Java 21 or above.
+Java 21 or later.
 
-For upgrades from grpc-java-based versions, see the [upgrade guide](docs/upgrade.md).
+## Breaking changes and migration from 0.8.x
+
+This version replaces grpc-java with Vert.x gRPC. **Recompile your application**
+even if you only use the KV client. The Maven coordinate remains `io.etcd:jetcd-core`.
+
+1. **Update the build and runtime** to Java 21 or later. Align framework or BOM
+   constraints with Vert.x 5 and Netty 4.2. Remove grpc-java dependencies added
+   solely for jetcd.
+2. **Update client creation.** Replace `Client.builder().endpoints(url)` with
+   `Client.builder(url)` and remove `useVertx()`. Configure TLS through
+   `httpClientOptions(...)` and pass credentials as `SecureByteSequence` values.
+3. **Update callers.** Replace gRPC `StreamObserver` callbacks with jetcd listeners
+   or callback overloads. Use record accessors such as `event.keyValue()` in place
+   of `event.getKeyValue()`.
+4. **Recheck failure handling.** Review retries before replaying writes, cancel
+   abandoned lock and election requests, and test watch recovery against your
+   cluster. Test clusters now use container storage by default.
+
+The [upgrade guide](docs/upgrade.md) maps old APIs to replacements and includes
+dependency checks, TLS and authentication examples, and streaming callback changes.
 
 ## Installation
 
