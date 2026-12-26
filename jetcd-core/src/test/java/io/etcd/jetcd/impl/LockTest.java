@@ -44,6 +44,7 @@ import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.Lock;
 import io.etcd.jetcd.lease.LeaseGrantResponse;
 import io.etcd.jetcd.lock.LockResponse;
+import io.etcd.jetcd.options.LeaseOption;
 import io.etcd.jetcd.test.EtcdClusterExtension;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
@@ -133,23 +134,20 @@ public class LockTest {
     @MethodSource("parameters")
     public void testLockWithLease(boolean useNamespace) throws Exception {
         initializeLockCLient(useNamespace);
+        ByteSequence name = TestUtil.randomByteSequence();
         long lease = grantLease(5);
-        CompletableFuture<LockResponse> feature = lockClient.lock(SAMPLE_NAME, lease);
-        LockResponse response = feature.get();
+        LockResponse owner = lockClient.lock(name, lease).get(5, TimeUnit.SECONDS);
+        locksToRelease.add(owner.getKey());
 
-        long startMillis = System.currentTimeMillis();
+        // The lease starts at grant, before the client receives the lock response.
+        LeaseOption withKeys = LeaseOption.builder().withAttachedKeys().build();
+        ByteSequence ownerKey = useNamespace ? namespace.concat(owner.getKey()) : owner.getKey();
+        assertThat(leaseClient.timeToLive(lease, withKeys).get().getKeys()).containsExactly(ownerKey);
 
-        CompletableFuture<LockResponse> feature2 = lockClient.lock(SAMPLE_NAME, 0);
-        LockResponse response2 = feature2.get();
-
-        long time = System.currentTimeMillis() - startMillis;
-
-        assertThat(response2.getKey()).isNotEqualTo(response.getKey());
-        assertThat(time >= 4500 && time <= 6000)
-            .withFailMessage(String.format("Lease not runned out after 5000ms, was %dms", time)).isTrue();
-
-        locksToRelease.add(response.getKey());
-        locksToRelease.add(response2.getKey());
+        LockResponse next = lockClient.lock(name, 0).get(15, TimeUnit.SECONDS);
+        locksToRelease.add(next.getKey());
+        assertThat(next.getKey()).isNotEqualTo(owner.getKey());
+        assertThat(leaseClient.timeToLive(lease, LeaseOption.DEFAULT).get().getTTL()).isEqualTo(-1);
     }
 
     @ParameterizedTest
