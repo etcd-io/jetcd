@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import io.etcd.jetcd.ByteSequence;
@@ -176,8 +177,8 @@ public class LockTest {
     }
 
     @ParameterizedTest
-    @MethodSource("parameters")
-    void testCancelQueuedLock(boolean useNamespace) throws Exception {
+    @CsvSource({ "false, cancel", "true, cancel", "false, orTimeout", "true, completeOnTimeout" })
+    void testCancelQueuedLock(boolean useNamespace, String mode) throws Exception {
         initializeLockClient(useNamespace);
         long holderLease = grantLease(LONG_LEASE_TTL);
         var holder = lockClient.lock(lockName, holderLease).get(RPC_TIMEOUT, TimeUnit.SECONDS).getKey();
@@ -194,8 +195,14 @@ public class LockTest {
                     contenderLease);
             });
 
-            assertThat(contender.cancel(false)).isTrue();
-            assertThat(contender).isCancelled();
+            switch (mode) {
+                case "orTimeout" -> assertThat(contender.orTimeout(10, TimeUnit.MILLISECONDS))
+                    .failsWithin(RPC_TIMEOUT, TimeUnit.SECONDS).withThrowableOfType(ExecutionException.class)
+                    .withCauseInstanceOf(java.util.concurrent.TimeoutException.class);
+                case "completeOnTimeout" -> assertThat(contender.completeOnTimeout(null, 10, TimeUnit.MILLISECONDS)
+                    .get(RPC_TIMEOUT, TimeUnit.SECONDS)).isNull();
+                default -> assertThat(contender.cancel(false)).isTrue();
+            }
             await().atMost(RPC_TIMEOUT, TimeUnit.SECONDS).untilAsserted(() -> {
                 var queued = client.getKVClient().get(prefix, range).get(RPC_TIMEOUT, TimeUnit.SECONDS);
                 assertThat(queued.getKvs()).extracting(KeyValue::getKey).containsExactly(holder);

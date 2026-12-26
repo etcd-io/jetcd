@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -227,6 +228,7 @@ abstract class AbstractClient {
         Timer deadline) {
 
         var result = new CompletableFuture<T>();
+        var responseReceived = new AtomicBoolean();
         var execution = this.<Void> retryExecutor(retryTransportFailures).getStageAsync(attempt -> {
             // A retry racing with cancellation may receive a new Failsafe attempt context.
             if (result.isDone() || attempt.isCancelled()) {
@@ -254,6 +256,7 @@ abstract class AbstractClient {
                 }
                 // Observe the response before Failsafe can discard a cancelled attempt.
                 return send(authenticated, request).<Void> map(response -> {
+                    responseReceived.set(true);
                     T value = resultConvert.apply(response);
                     if (hasExpired(deadline)) {
                         result.completeExceptionally(deadlineExceeded());
@@ -266,7 +269,8 @@ abstract class AbstractClient {
         });
 
         var unusedCancellation = result.whenComplete((value, error) -> {
-            if (error != null) {
+            // completeOnTimeout can finish a queued acquisition normally, without a grant.
+            if (error != null || (release != null && !responseReceived.get())) {
                 execution.cancel(false);
             }
             if (deadline != null) {

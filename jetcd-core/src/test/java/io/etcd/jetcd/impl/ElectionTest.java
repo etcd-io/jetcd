@@ -35,6 +35,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
@@ -129,8 +131,9 @@ public class ElectionTest {
         leaseClient.revoke(leaseId).get();
     }
 
-    @Test
-    void testCancelQueuedCampaign() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void testCancelQueuedCampaign(boolean completeOnTimeout) throws Exception {
         var electionName = randomByteSequence();
         long leaderLease = leaseClient.grant(60).get(OPERATION_TIMEOUT, TimeUnit.SECONDS).getID();
         long contenderLease = leaseClient.grant(60).get(OPERATION_TIMEOUT, TimeUnit.SECONDS).getID();
@@ -145,8 +148,13 @@ public class ElectionTest {
                     contenderLease);
             });
 
-            assertThat(contender.cancel(false)).isTrue();
-            assertThat(contender).isCancelled();
+            if (completeOnTimeout) {
+                assertThat(contender.completeOnTimeout(null, 10, TimeUnit.MILLISECONDS)
+                    .get(OPERATION_TIMEOUT, TimeUnit.SECONDS)).isNull();
+            } else {
+                assertThat(contender.cancel(false)).isTrue();
+                assertThat(contender).isCancelled();
+            }
             await().atMost(OPERATION_TIMEOUT, TimeUnit.SECONDS).untilAsserted(() -> {
                 var queued = kvClient.get(electionName, range).get(OPERATION_TIMEOUT, TimeUnit.SECONDS);
                 assertThat(queued.getKvs()).extracting(KeyValue::getKey).containsExactly(leader.key());
