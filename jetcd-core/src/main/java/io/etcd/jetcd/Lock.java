@@ -30,7 +30,8 @@ public interface Lock extends CloseableClient {
     /**
      * Acquire a lock with the given name.
      * Cancelling the returned future requests cancellation of a pending acquisition.
-     * If etcd grants ownership first, the lock remains subject to the normal release and lease rules.
+     * If a successful response arrives after cancellation, jetcd attempts to unlock.
+     * If no response reaches the client, lease expiry still bounds ownership.
      *
      * @param  name
      *                 the identifier for the distributed shared lock to be acquired.

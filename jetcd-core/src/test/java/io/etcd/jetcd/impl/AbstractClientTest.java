@@ -40,7 +40,13 @@ import io.vertx.core.Vertx;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.grpc.client.GrpcClient;
 import io.vertx.grpc.client.InvalidStatusException;
+import io.vertx.grpc.common.GrpcMessageDecoder;
+import io.vertx.grpc.common.GrpcMessageEncoder;
 import io.vertx.grpc.common.GrpcStatus;
+import io.vertx.grpc.common.ServiceMethod;
+import io.vertx.grpc.server.GrpcServer;
+
+import com.google.protobuf.ByteString;
 
 import dev.failsafe.RetryPolicy;
 
@@ -194,7 +200,8 @@ class AbstractClientTest {
             () -> {
                 attempts.incrementAndGet();
                 return Future.fromCompletionStage(operation).compose(ignored -> createFailedFuture(GrpcStatus.UNAVAILABLE));
-            }, io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), true, Function.identity());
+            }, io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), true, Function.identity(),
+            ignored -> CompletableFuture.completedFuture(null));
 
         operation.complete(result);
         assertThat(cancelled.get(5, TimeUnit.SECONDS)).isTrue();
@@ -202,6 +209,37 @@ class AbstractClientTest {
             assertThat(result).isCancelled();
             assertThat(attempts).hasValue(1);
         });
+    }
+
+    @Test
+    void releasesGrantIfCancellationWinsDuringResponseConversion() throws Exception {
+        var lock = io.etcd.jetcd.api.lock.LockGrpcClient.Lock;
+        ServiceMethod<io.etcd.jetcd.api.lock.LockRequest, io.etcd.jetcd.api.lock.LockResponse> method = ServiceMethod.server(
+            lock.serviceName(), lock.methodName(), lock.cardinality(), GrpcMessageEncoder.encoder(),
+            GrpcMessageDecoder.decoder(io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance()));
+        var key = ByteString.copyFromUtf8("lock/1");
+        var response = io.etcd.jetcd.api.lock.LockResponse.newBuilder().setKey(key).build();
+        var grpcServer = GrpcServer.server(vertx).callHandler(method,
+            request -> request.handler(message -> request.response().end(response)));
+        var server = vertx.createHttpServer().requestHandler(grpcServer).listen(0, EtcdConstants.LOCALHOST)
+            .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        var delegate = GrpcClient.client(vertx)
+            .bind(SocketAddress.inetSocketAddress(server.actualPort(), EtcdConstants.LOCALHOST));
+        var pending = new CompletableFuture<CompletableFuture<?>>();
+        var released = new CompletableFuture<ByteString>();
+        var result = testClient.executeCancellable(
+            () -> Future.fromCompletionStage(pending)
+                .compose(ignored -> delegate.request(lock).map(rpc -> new AuthenticatedRequest<>(rpc, null))),
+            io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), reply -> {
+                pending.join().cancel(false);
+                return reply.getKey();
+            }, false, Function.identity(), value -> {
+                released.complete(value);
+                return CompletableFuture.completedFuture(null);
+            });
+        pending.complete(result);
+        assertThat(released.get(5, TimeUnit.SECONDS)).isEqualTo(key);
+        assertThat(result).isCancelled();
     }
 
     @Test
@@ -221,7 +259,8 @@ class AbstractClientTest {
                     context.runOnContext(next -> requestCancelled.complete(rpc.isCancelled()));
                     return new AuthenticatedRequest<>(rpc, null);
                 });
-            }), io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), true, Function.identity());
+            }), io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), true, Function.identity(),
+            ignored -> CompletableFuture.completedFuture(null));
 
         try {
             requestCreated.get(5, TimeUnit.SECONDS);

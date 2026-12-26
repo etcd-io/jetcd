@@ -26,6 +26,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import io.etcd.jetcd.common.exception.ErrorCode;
 import io.etcd.jetcd.common.exception.EtcdException;
 import io.etcd.jetcd.common.exception.EtcdExceptionFactory;
@@ -52,6 +55,7 @@ import dev.failsafe.RetryPolicyBuilder;
  * Handles Future to CompletableFuture conversion and retry execution with Failsafe.
  */
 abstract class AbstractClient {
+    private static final Logger LOG = LoggerFactory.getLogger(AbstractClient.class);
     private final GrpcService grpcService;
     protected final Responses.Namespaced responseFactory;
 
@@ -185,9 +189,11 @@ abstract class AbstractClient {
         Req request,
         Function<Resp, T> resultConvert,
         boolean retryTransportFailures,
-        Function<Throwable, Throwable> exceptionConvert) {
+        Function<Throwable, Throwable> exceptionConvert,
+        Function<T, CompletableFuture<?>> release) {
 
-        return executeCancellable(requestSupplier, request, resultConvert, retryTransportFailures, exceptionConvert, null);
+        return executeCancellable(requestSupplier, request, resultConvert, retryTransportFailures, exceptionConvert, release,
+            null);
     }
 
     protected <Req, Resp, T> CompletableFuture<T> executeWithDeadline(
@@ -207,7 +213,7 @@ abstract class AbstractClient {
             return CompletableFuture.failedFuture(error);
         }
         return executeCancellable(() -> grpcService.auth().request(method), request, resultConvert, false,
-            AbstractClient::convertDeadlineFailure, deadline);
+            AbstractClient::convertDeadlineFailure, null, deadline);
     }
 
     private <Req, Resp, T> CompletableFuture<T> executeCancellable(
@@ -216,10 +222,11 @@ abstract class AbstractClient {
         Function<Resp, T> resultConvert,
         boolean retryTransportFailures,
         Function<Throwable, Throwable> exceptionConvert,
+        Function<T, CompletableFuture<?>> release,
         Timer deadline) {
 
         var result = new CompletableFuture<T>();
-        var execution = this.<Resp> retryExecutor(retryTransportFailures).getStageAsync(attempt -> {
+        var execution = this.<Void> retryExecutor(retryTransportFailures).getStageAsync(attempt -> {
             // A retry racing with cancellation may receive a new Failsafe attempt context.
             if (result.isDone() || attempt.isCancelled()) {
                 return CompletableFuture.failedFuture(new CancellationException());
@@ -244,7 +251,16 @@ abstract class AbstractClient {
                     }
                     rpc.timeout(remaining, TimeUnit.NANOSECONDS);
                 }
-                return send(authenticated, request);
+                // Observe the response before Failsafe can discard a cancelled attempt.
+                return send(authenticated, request).<Void> map(response -> {
+                    T value = resultConvert.apply(response);
+                    if (hasExpired(deadline)) {
+                        result.completeExceptionally(deadlineExceeded());
+                    } else if (!result.complete(value) && release != null) {
+                        releaseLateGrant(release, value);
+                    }
+                    return null;
+                });
             }).toCompletionStage();
         });
 
@@ -260,18 +276,25 @@ abstract class AbstractClient {
             deadline.onSuccess(ignored -> result.completeExceptionally(deadlineExceeded()))
                 .onFailure(result::completeExceptionally);
         }
-        var unusedCompletion = execution.thenApply(resultConvert)
-            .exceptionallyCompose(error -> CompletableFuture.failedFuture(exceptionConvert.apply(unwrapCompletion(error))))
-            .whenComplete((value, error) -> {
-                if (hasExpired(deadline)) {
-                    result.completeExceptionally(deadlineExceeded());
-                } else if (error == null) {
-                    result.complete(value);
-                } else {
-                    result.completeExceptionally(error);
+        var unusedCompletion = execution.whenComplete((ignored, error) -> {
+            if (error != null && !result.isDone()) {
+                result.completeExceptionally(hasExpired(deadline) ? deadlineExceeded()
+                    : exceptionConvert.apply(unwrapCompletion(error)));
+            }
+        });
+        return result;
+    }
+
+    private static <T> void releaseLateGrant(Function<T, CompletableFuture<?>> release, T value) {
+        try {
+            var unused = release.apply(value).whenComplete((ignored, error) -> {
+                if (error != null) {
+                    LOG.warn("Failed to release a grant after cancellation", error);
                 }
             });
-        return result;
+        } catch (RuntimeException error) {
+            LOG.warn("Failed to release a grant after cancellation", error);
+        }
     }
 
     private static boolean hasExpired(Timer deadline) {

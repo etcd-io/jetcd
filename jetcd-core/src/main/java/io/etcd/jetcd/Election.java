@@ -35,7 +35,8 @@ public interface Election extends CloseableClient {
      * to issue new values on the election, transactionally guard API requests on
      * leadership still being held, and resign from the election.
      * Cancelling the returned future requests cancellation of a pending campaign.
-     * If etcd grants leadership first, leadership remains subject to the normal resignation and lease rules.
+     * If a successful response arrives after cancellation, jetcd attempts to resign.
+     * If no response reaches the client, lease expiry still bounds ownership.
      *
      * @param  electionName election name
      * @param  leaseId      lease identifier

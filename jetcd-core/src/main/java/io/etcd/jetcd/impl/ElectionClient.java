@@ -68,7 +68,8 @@ final class ElectionClient extends AbstractClient implements Election {
             request,
             responseFactory::newCampaignResponse,
             false,
-            ElectionClient::convertException);
+            ElectionClient::convertException,
+            response -> resign(response.getLeader()));
     }
 
     @Override

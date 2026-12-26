@@ -50,7 +50,8 @@ final class LockClient extends AbstractClient implements Lock {
             request,
             responseFactory::newLockResponse,
             true,
-            AbstractClient::originalFailure);
+            AbstractClient::originalFailure,
+            response -> unlock(response.getKey()));
     }
 
     @Override
