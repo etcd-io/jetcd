@@ -16,6 +16,7 @@
 
 package io.etcd.jetcd.impl;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 
 import io.etcd.jetcd.ByteSequence;
@@ -24,8 +25,13 @@ import io.etcd.jetcd.common.exception.LockAlreadyHeldException;
 import io.etcd.jetcd.grpc.GrpcService;
 import io.etcd.jetcd.lock.LockResponse;
 import io.etcd.jetcd.lock.UnlockResponse;
+import io.etcd.jetcd.op.Cmp;
+import io.etcd.jetcd.op.CmpTarget;
+import io.etcd.jetcd.op.Op;
+import io.etcd.jetcd.options.DeleteOption;
 import io.etcd.jetcd.options.OptionsUtil;
 import io.etcd.jetcd.support.Util;
+import io.vertx.core.Future;
 
 import com.google.protobuf.ByteString;
 
@@ -82,7 +88,20 @@ final class LockClient extends AbstractClient implements Lock {
             .addSuccess(io.etcd.jetcd.api.RequestOp.newBuilder().setRequestPut(acquire))
             .addFailure(io.etcd.jetcd.api.RequestOp.newBuilder().setRequestRange(oldest)).build();
 
-        return execute(io.etcd.jetcd.api.KVGrpcClient.Txn, txn, response -> {
+        // Abandon unsent work, but keep a dispatched transaction observable even after cancellation.
+        var result = new CompletableFuture<LockResponse>();
+        var attempt = execute(() -> {
+            if (result.isDone()) {
+                return Future.failedFuture(new CancellationException());
+            }
+            return grpc().auth().request(io.etcd.jetcd.api.KVGrpcClient.Txn).compose(auth -> {
+                if (result.isDone()) {
+                    auth.request().cancel();
+                    return Future.failedFuture(new CancellationException());
+                }
+                return send(auth, txn);
+            });
+        }, response -> {
             if (!response.getSucceeded()) {
                 var range = response.getResponses(0).getResponseRange();
                 if (range.getKvsCount() == 0 || range.getKvs(0).getLease() != leaseId
@@ -90,9 +109,28 @@ final class LockClient extends AbstractClient implements Lock {
                     throw new LockAlreadyHeldException();
                 }
             }
-            return responseFactory.newLockResponse(io.etcd.jetcd.api.lock.LockResponse.newBuilder()
+            var lock = responseFactory.newLockResponse(io.etcd.jetcd.api.lock.LockResponse.newBuilder()
                 .setKey(key).setHeader(response.getHeader()).build());
+            return new Acquisition(lock, response.getSucceeded());
         }, false);
+        var unused = attempt.whenComplete((grant, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+            } else if (!result.complete(grant.lock()) && grant.created()) {
+                releaseLateGrant(this::deleteUnchangedGrant, grant.lock());
+            }
+        });
+        return result;
+    }
+
+    private record Acquisition(LockResponse lock, boolean created) {
+    }
+
+    private CompletableFuture<?> deleteUnchangedGrant(LockResponse lock) {
+        // A later acquisition on the same lease reuses the key but has a different revision.
+        return new KVClient(grpc()).txn()
+            .If(new Cmp(lock.getKey(), Cmp.Op.EQUAL, CmpTarget.modRevision(lock.getHeader().getRevision())))
+            .Then(Op.delete(lock.getKey(), DeleteOption.DEFAULT)).commit();
     }
 
     @Override

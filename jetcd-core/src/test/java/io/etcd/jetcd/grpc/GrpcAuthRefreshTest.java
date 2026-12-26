@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
@@ -60,6 +61,7 @@ class GrpcAuthRefreshTest {
     private final BlockingQueue<Call<io.etcd.jetcd.api.WatchRequest, io.etcd.jetcd.api.WatchResponse>> watchCalls = new LinkedBlockingQueue<>();
     private final BlockingQueue<Call<io.etcd.jetcd.api.CampaignRequest, io.etcd.jetcd.api.CampaignResponse>> campaignCalls = new LinkedBlockingQueue<>();
     private final BlockingQueue<Call<io.etcd.jetcd.api.LeaseKeepAliveRequest, io.etcd.jetcd.api.LeaseKeepAliveResponse>> renewalCalls = new LinkedBlockingQueue<>();
+    private final BlockingQueue<Call<io.etcd.jetcd.api.TxnRequest, io.etcd.jetcd.api.TxnResponse>> txnCalls = new LinkedBlockingQueue<>();
     private final AtomicInteger authenticationCount = new AtomicInteger();
     private final SecureByteSequence user = SecureByteSequence.from("user");
     private final SecureByteSequence password = SecureByteSequence.from("password");
@@ -89,6 +91,9 @@ class GrpcAuthRefreshTest {
             io.etcd.jetcd.api.LeaseKeepAliveRequest.getDefaultInstance(), renewalCalls, () -> {
             });
 
+        capture(server, io.etcd.jetcd.api.KVGrpcClient.Txn, io.etcd.jetcd.api.TxnRequest.getDefaultInstance(),
+            txnCalls, () -> {
+            });
         var http = await(vertx.createHttpServer().requestHandler(server).listen(0, EtcdConstants.LOCALHOST));
         builder = Client.builder("http://" + EtcdConstants.LOCALHOST + ":" + http.actualPort())
             .user(user).password(password).vertx(vertx).retryMaxAttempts(1);
@@ -170,6 +175,72 @@ class GrpcAuthRefreshTest {
             assertThat(replyToRange().token()).isEqualTo("same-token");
             delayed.get(5, TimeUnit.SECONDS);
             assertThat(authenticationCount).hasValue(2);
+        }
+    }
+
+    @Test
+    void cancelledTryLockDoesNotDispatchAfterAuthentication() throws Exception {
+        try (Client client = builder.build()) {
+            var pending = client.getLockClient().tryLock(KEY, 42);
+            var auth = next(authCalls);
+            assertThat(pending.cancel(false)).isTrue();
+            replyWithToken(auth, "token");
+            var read = client.getKVClient().get(KEY);
+            replyToRange();
+            read.get(5, TimeUnit.SECONDS);
+            assertThat(txnCalls.poll(250, TimeUnit.MILLISECONDS)).isNull();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "cancel", "orTimeout", "completeOnTimeout" })
+    void abandonedTryLockDeletesOnlyTheNewGrantRevision(String mode) throws Exception {
+        try (Client client = builder.namespace(ByteSequence.from("ns/", StandardCharsets.UTF_8)).build()) {
+            var pending = client.getLockClient().tryLock(KEY, 42);
+            replyWithToken(next(authCalls), "token");
+            var acquire = next(txnCalls);
+            var key = acquire.request().getSuccess(0).getRequestPut().getKey();
+            assertThat(key.toStringUtf8()).isEqualTo("ns/key/2a");
+            switch (mode) {
+                case "cancel" -> assertThat(pending.cancel(false)).isTrue();
+                case "orTimeout" -> assertThatThrownBy(() -> pending.orTimeout(10, TimeUnit.MILLISECONDS)
+                    .get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(java.util.concurrent.TimeoutException.class);
+                default -> assertThat(pending.completeOnTimeout(null, 10, TimeUnit.MILLISECONDS)
+                    .get(5, TimeUnit.SECONDS)).isNull();
+            }
+            await(acquire.response().end(io.etcd.jetcd.api.TxnResponse.newBuilder().setSucceeded(true)
+                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(17)).build()));
+            var cleanup = next(txnCalls);
+            var txn = cleanup.request();
+            assertThat(txn.getCompareList()).hasSize(1);
+            var guard = txn.getCompare(0);
+            assertThat(guard.getKey()).isEqualTo(key);
+            assertThat(guard.getTarget()).isEqualTo(io.etcd.jetcd.api.Compare.CompareTarget.MOD);
+            assertThat(guard.getResult()).isEqualTo(io.etcd.jetcd.api.Compare.CompareResult.EQUAL);
+            assertThat(guard.getModRevision()).isEqualTo(17);
+            assertThat(txn.getSuccessList()).hasSize(1);
+            assertThat(txn.getSuccess(0).getRequestDeleteRange().getKey()).isEqualTo(key);
+            assertThat(txn.getSuccess(0).getRequestDeleteRange().getRangeEnd().isEmpty()).isTrue();
+            assertThat(txn.getFailureList()).isEmpty();
+            // A failed comparison means the key has changed. No second delete should follow.
+            await(cleanup.response().end(io.etcd.jetcd.api.TxnResponse.getDefaultInstance()));
+            assertThat(txnCalls.poll(250, TimeUnit.MILLISECONDS)).isNull();
+        }
+    }
+
+    @Test
+    void cancelledRepeatedTryLockPreservesExistingOwnership() throws Exception {
+        try (Client client = builder.build()) {
+            var pending = client.getLockClient().tryLock(KEY, 42);
+            replyWithToken(next(authCalls), "token");
+            var acquire = next(txnCalls);
+            var key = acquire.request().getSuccess(0).getRequestPut().getKey();
+            assertThat(pending.cancel(false)).isTrue();
+            var owner = io.etcd.jetcd.api.KeyValue.newBuilder().setLease(42).setKey(key);
+            var range = io.etcd.jetcd.api.RangeResponse.newBuilder().addKvs(owner);
+            await(acquire.response().end(io.etcd.jetcd.api.TxnResponse.newBuilder()
+                .addResponses(io.etcd.jetcd.api.ResponseOp.newBuilder().setResponseRange(range)).build()));
+            assertThat(txnCalls.poll(500, TimeUnit.MILLISECONDS)).isNull();
         }
     }
 
@@ -332,7 +403,7 @@ class GrpcAuthRefreshTest {
             clientMethod.cardinality(), GrpcMessageEncoder.encoder(), GrpcMessageDecoder.decoder(prototype));
         server.callHandler(method, request -> request.handler(message -> {
             onCall.run();
-            calls.add(new Call<>(request.headers().get(GrpcAuth.TOKEN_HEADER), request.response()));
+            calls.add(new Call<>(request.headers().get(GrpcAuth.TOKEN_HEADER), message, request.response()));
         }));
     }
 
@@ -346,6 +417,6 @@ class GrpcAuthRefreshTest {
         return future.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 
-    private record Call<Req, Resp>(String token, GrpcServerResponse<Req, Resp> response) {
+    private record Call<Req, Resp>(String token, Req request, GrpcServerResponse<Req, Resp> response) {
     }
 }

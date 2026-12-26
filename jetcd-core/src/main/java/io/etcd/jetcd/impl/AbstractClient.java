@@ -300,7 +300,7 @@ abstract class AbstractClient {
         return result;
     }
 
-    private static <T> void releaseLateGrant(Function<T, CompletableFuture<?>> release, T value) {
+    protected static <T> void releaseLateGrant(Function<T, CompletableFuture<?>> release, T value) {
         try {
             var unused = release.apply(value).whenComplete((ignored, error) -> {
                 if (error != null) {
@@ -333,7 +333,7 @@ abstract class AbstractClient {
             .with(Failsafe.vertxScheduler(grpcService.vertx()));
     }
 
-    private static <Req, Resp> Future<Resp> send(AuthenticatedRequest<Req, Resp> authenticated, Req message) {
+    protected static <Req, Resp> Future<Resp> send(AuthenticatedRequest<Req, Resp> authenticated, Req message) {
         var rpc = authenticated.request();
         return rpc.format(WireFormat.PROTOBUF).end(message)
             .compose(ignored -> rpc.response())

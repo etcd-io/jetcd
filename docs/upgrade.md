@@ -73,7 +73,12 @@ Response wrappers such as `GetResponse` still use methods such as `getKvs()`.
 
 Use `tryLock(name, leaseId)` with a positive lease to check for immediate
 ownership. Contention fails with `LockAlreadyHeldException` and leaves waiters
-in place. For a queued `lock` or `campaign`, cancel the returned future if you
+in place. If a `tryLock` future is cancelled or times out, jetcd skips work
+that has not been dispatched. A late reply triggers cleanup only for a newly
+created lock whose revision has not changed. Lease expiry or revocation is
+the fallback if the reply is lost or cleanup fails.
+
+For a queued `lock` or `campaign`, cancel the returned future if you
 stop waiting. A timed `get` alone leaves the request running. Calling
 `orTimeout` or `completeOnTimeout` on the original future cancels the queued
 RPC when the timeout fires. If a late grant

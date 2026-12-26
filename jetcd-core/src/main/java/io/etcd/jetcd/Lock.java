@@ -49,6 +49,9 @@ public interface Lock extends CloseableClient {
      * Acquire a free lock or return the existing lock for this lease without joining the queue.
      * The caller must keep the positive lease ID alive. Release the key with {@link #unlock}.
      * Contention fails the future with {@link io.etcd.jetcd.common.exception.LockAlreadyHeldException}.
+     * If cancellation or a future timeout wins the race with a new grant, jetcd tries to remove
+     * only the unchanged key created by that attempt. A lost reply or failed cleanup leaves the
+     * lock in place until the lease expires or is revoked.
      *
      * @param  name    lock name
      * @param  leaseId caller's lease
