@@ -26,7 +26,7 @@ CI runs this check using a temporary local Maven repository. The consumer checks
 
 ## Publish a Snapshot
 
-The main-branch workflow publishes snapshots after the etcd test matrix passes. For a manual deployment, set `JRELEASER_NEXUS2_USERNAME` and `JRELEASER_NEXUS2_PASSWORD` to the two parts of a Central Portal token and run:
+Pushes to main publish snapshots after the shared etcd test matrix passes. Pull requests and scheduled builds only test. For a manual workflow run on main, select the snapshot checkbox to publish. For a manual deployment, set `JRELEASER_NEXUS2_USERNAME` and `JRELEASER_NEXUS2_PASSWORD` to the two parts of a Central Portal token and run:
 
 ```bash
 ./gradlew publishSnapshot -Prelease.forceSnapshot
