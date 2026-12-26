@@ -46,6 +46,7 @@ import io.vertx.grpc.common.GrpcStatus;
 import io.vertx.grpc.common.ServiceMethod;
 import io.vertx.grpc.common.WireFormat;
 
+import dev.failsafe.ExecutionContext;
 import dev.failsafe.FailsafeExecutor;
 import dev.failsafe.RetryPolicy;
 import dev.failsafe.RetryPolicyBuilder;
@@ -182,19 +183,6 @@ abstract class AbstractClient {
             .exceptionallyCompose(error -> CompletableFuture.failedFuture(exceptionConvert.apply(unwrapCompletion(error))));
     }
 
-    protected <Req, Resp, T> CompletableFuture<T> executeCancellable(
-        Supplier<Future<AuthenticatedRequest<Req, Resp>>> requestSupplier,
-        Req request,
-        Function<Resp, T> resultConvert,
-        boolean retryTransportFailures,
-        Function<Throwable, Throwable> exceptionConvert,
-        Function<T, CompletableFuture<?>> release,
-        Runnable cleanup) {
-
-        return executeCancellable(requestSupplier, request, resultConvert, retryTransportFailures, exceptionConvert, release,
-            cleanup, null);
-    }
-
     protected <Req, Resp, T> CompletableFuture<T> executeWithDeadline(
         ServiceMethod<Resp, Req> method,
         Req request,
@@ -212,89 +200,113 @@ abstract class AbstractClient {
         } catch (RejectedExecutionException error) {
             return CompletableFuture.failedFuture(error);
         }
-        return executeCancellable(() -> grpcService.auth().request(method), request, resultConvert, retryTransportFailures,
-            AbstractClient::convertDeadlineFailure, null, null, deadline);
-    }
-
-    private <Req, Resp, T> CompletableFuture<T> executeCancellable(
-        Supplier<Future<AuthenticatedRequest<Req, Resp>>> requestSupplier,
-        Req request,
-        Function<Resp, T> resultConvert,
-        boolean retryTransportFailures,
-        Function<Throwable, Throwable> exceptionConvert,
-        Function<T, CompletableFuture<?>> release,
-        Runnable cleanup,
-        Timer deadline) {
 
         var result = new CompletableFuture<T>();
-        var responseReceived = new AtomicBoolean();
-        var execution = this.<Void> retryExecutor(retryTransportFailures).getStageAsync(attempt -> {
-            // A retry racing with cancellation may receive a new Failsafe attempt context.
-            if (result.isDone() || attempt.isCancelled()) {
-                return CompletableFuture.failedFuture(new CancellationException());
-            }
+        var execution = this.<T> retryExecutor(retryTransportFailures).getStageAsync(attempt -> {
             if (hasExpired(deadline)) {
                 return CompletableFuture.failedFuture(deadlineExceeded());
             }
-            return requestSupplier.get().compose(authenticated -> {
-                var rpc = authenticated.request();
-                var context = grpcService.vertx().getOrCreateContext();
-                attempt.onCancel(() -> context.runOnContext(ignored -> rpc.cancel()));
-                // The attempt may have been cancelled before the request became available.
-                if (result.isDone() || attempt.isCancelled()) {
-                    rpc.cancel();
-                    return Future.failedFuture(new CancellationException());
+            return prepareRequest(() -> grpcService.auth().request(method), result, attempt).compose(authenticated -> {
+                // Authentication and retry backoff consume the same deadline as the RPC.
+                long remaining = deadline.getDelay(TimeUnit.NANOSECONDS);
+                if (remaining <= 0) {
+                    authenticated.request().cancel();
+                    return Future.failedFuture(deadlineExceeded());
                 }
-                if (deadline != null) {
-                    long remaining = deadline.getDelay(TimeUnit.NANOSECONDS);
-                    if (remaining <= 0) {
-                        rpc.cancel();
-                        return Future.failedFuture(deadlineExceeded());
-                    }
-                    rpc.timeout(remaining, TimeUnit.NANOSECONDS);
-                }
-                // Observe the response before Failsafe can discard a cancelled attempt.
-                var reply = send(authenticated, request);
-                if (cleanup != null && grpcService.auth().requiresAuth()) {
-                    reply.onFailure(error -> {
-                        if (attempt.isCancelled()) {
-                            cleanup.run();
-                        }
-                    });
-                }
-                return reply.<Void> map(response -> {
-                    responseReceived.set(true);
-                    T value = resultConvert.apply(response);
-                    if (hasExpired(deadline)) {
-                        result.completeExceptionally(deadlineExceeded());
-                    } else if (!result.complete(value) && release != null) {
-                        releaseLateGrant(release, value);
-                    }
-                    return null;
-                });
+                authenticated.request().timeout(remaining, TimeUnit.NANOSECONDS);
+                return send(authenticated, request).map(resultConvert);
             }).toCompletionStage();
         });
 
         var unusedCancellation = result.whenComplete((value, error) -> {
-            // completeOnTimeout can finish a queued acquisition normally, without a grant.
-            if (error != null || (release != null && !responseReceived.get())) {
+            if (error != null) {
                 execution.cancel(false);
             }
-            if (deadline != null) {
-                deadline.cancel();
-            }
+            deadline.cancel();
         });
-        if (deadline != null) {
-            deadline.onSuccess(ignored -> result.completeExceptionally(deadlineExceeded()))
-                .onFailure(result::completeExceptionally);
-        }
-        var unusedCompletion = execution.whenComplete((ignored, error) -> {
-            if (error != null && !result.isDone()) {
-                result.completeExceptionally(hasExpired(deadline) ? deadlineExceeded()
-                    : exceptionConvert.apply(unwrapCompletion(error)));
+        deadline.onSuccess(ignored -> result.completeExceptionally(deadlineExceeded()))
+            .onFailure(result::completeExceptionally);
+        var unusedCompletion = execution.whenComplete((value, error) -> {
+            if (result.isDone()) {
+                return;
+            }
+            if (hasExpired(deadline)) {
+                result.completeExceptionally(deadlineExceeded());
+            } else if (error != null) {
+                result.completeExceptionally(convertDeadlineFailure(unwrapCompletion(error)));
+            } else {
+                result.complete(value);
             }
         });
         return result;
+    }
+
+    protected <Req, Resp, T> CompletableFuture<T> executeAcquisition(
+        Supplier<Future<AuthenticatedRequest<Req, Resp>>> requestSupplier,
+        Req request,
+        Function<Resp, T> resultConvert,
+        Function<Throwable, Throwable> exceptionConvert,
+        Function<T, CompletableFuture<?>> releaseGrant,
+        Runnable removeWaiter) {
+
+        var result = new CompletableFuture<T>();
+        var responseReceived = new AtomicBoolean();
+        // An ambiguous transport failure may have already granted ownership.
+        var execution = this.<Void> retryExecutor(false)
+            .getStageAsync(attempt -> prepareRequest(requestSupplier, result, attempt).compose(authenticated -> {
+                var reply = send(authenticated, request);
+                if (grpcService.auth().requiresAuth()) {
+                    reply.onFailure(error -> {
+                        if (attempt.isCancelled()) {
+                            removeWaiter.run();
+                        }
+                    });
+                }
+                // Observe a late grant before Failsafe can discard a cancelled attempt.
+                return reply.<Void> map(response -> {
+                    responseReceived.set(true);
+                    T grant = resultConvert.apply(response);
+                    if (!result.complete(grant)) {
+                        releaseLateGrant(releaseGrant, grant);
+                    }
+                    return null;
+                });
+            }).toCompletionStage());
+
+        var unusedCancellation = result.whenComplete((value, error) -> {
+            // completeOnTimeout can finish normally without receiving a grant.
+            if (error != null || !responseReceived.get()) {
+                execution.cancel(false);
+            }
+        });
+        var unusedCompletion = execution.whenComplete((ignored, error) -> {
+            if (error != null && !result.isDone()) {
+                result.completeExceptionally(exceptionConvert.apply(unwrapCompletion(error)));
+            }
+        });
+        return result;
+    }
+
+    private <Req, Resp> Future<AuthenticatedRequest<Req, Resp>> prepareRequest(
+        Supplier<Future<AuthenticatedRequest<Req, Resp>>> requestSupplier,
+        CompletableFuture<?> result,
+        ExecutionContext<?> attempt) {
+
+        // A retry can start with a fresh attempt context after the caller has cancelled.
+        if (result.isDone() || attempt.isCancelled()) {
+            return Future.failedFuture(new CancellationException());
+        }
+        return requestSupplier.get().map(authenticated -> {
+            var rpc = authenticated.request();
+            var context = grpcService.vertx().getOrCreateContext();
+            attempt.onCancel(() -> context.runOnContext(ignored -> rpc.cancel()));
+            // The caller may have cancelled while authentication was pending.
+            if (result.isDone() || attempt.isCancelled()) {
+                rpc.cancel();
+                throw new CancellationException();
+            }
+            return authenticated;
+        });
     }
 
     protected static <T> void releaseLateGrant(Function<T, CompletableFuture<?>> release, T value) {
@@ -310,7 +322,7 @@ abstract class AbstractClient {
     }
 
     private static boolean hasExpired(Timer deadline) {
-        return deadline != null && deadline.getDelay(TimeUnit.NANOSECONDS) <= 0;
+        return deadline.getDelay(TimeUnit.NANOSECONDS) <= 0;
     }
 
     private static EtcdException deadlineExceeded() {

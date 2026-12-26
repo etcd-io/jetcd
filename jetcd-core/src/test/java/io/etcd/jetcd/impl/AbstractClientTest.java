@@ -83,6 +83,10 @@ class AbstractClientTest {
 
     // Helper methods
 
+    private static void noCleanup() {
+        // These requests have no authenticated waiter to remove.
+    }
+
     private GrpcService createGrpcService() {
         ClientBuilder builder = Client.builder("http://localhost:2379")
             .retryMaxAttempts(3)
@@ -196,12 +200,11 @@ class AbstractClientTest {
                     .build();
             }
         };
-        var result = client.<io.etcd.jetcd.api.lock.LockRequest, io.etcd.jetcd.api.lock.LockResponse, io.etcd.jetcd.api.lock.LockResponse> executeCancellable(
-            () -> {
-                attempts.incrementAndGet();
-                return Future.fromCompletionStage(operation).compose(ignored -> createFailedFuture(GrpcStatus.UNAVAILABLE));
-            }, io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), true, Function.identity(),
-            ignored -> CompletableFuture.completedFuture(null), null);
+        var result = client.executeAcquisition(() -> {
+            attempts.incrementAndGet();
+            return Future.fromCompletionStage(operation).compose(ignored -> createFailedFuture(GrpcStatus.UNAVAILABLE));
+        }, io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), Function.identity(),
+            ignored -> CompletableFuture.completedFuture(null), AbstractClientTest::noCleanup);
 
         operation.complete(result);
         assertThat(cancelled.get(5, TimeUnit.SECONDS)).isTrue();
@@ -227,16 +230,16 @@ class AbstractClientTest {
             .bind(SocketAddress.inetSocketAddress(server.actualPort(), EtcdConstants.LOCALHOST));
         var pending = new CompletableFuture<CompletableFuture<?>>();
         var released = new CompletableFuture<ByteString>();
-        var result = testClient.executeCancellable(
+        var result = testClient.executeAcquisition(
             () -> Future.fromCompletionStage(pending)
                 .compose(ignored -> delegate.request(lock).map(rpc -> new AuthenticatedRequest<>(rpc, null))),
             io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), reply -> {
                 pending.join().cancel(false);
                 return reply.getKey();
-            }, false, Function.identity(), value -> {
+            }, Function.identity(), value -> {
                 released.complete(value);
                 return CompletableFuture.completedFuture(null);
-            }, null);
+            }, AbstractClientTest::noCleanup);
         pending.complete(result);
         assertThat(released.get(5, TimeUnit.SECONDS)).isEqualTo(key);
         assertThat(result).isCancelled();
@@ -251,7 +254,7 @@ class AbstractClientTest {
         var requestCancelled = new CompletableFuture<Boolean>();
         var delegate = GrpcClient.client(vertx)
             .bind(SocketAddress.inetSocketAddress(server.actualPort(), EtcdConstants.LOCALHOST));
-        var result = testClient.executeCancellable(
+        var result = testClient.executeAcquisition(
             () -> delegate.request(io.etcd.jetcd.api.lock.LockGrpcClient.Lock).compose(rpc -> {
                 var context = Vertx.currentContext();
                 requestCreated.complete(null);
@@ -259,8 +262,8 @@ class AbstractClientTest {
                     context.runOnContext(next -> requestCancelled.complete(rpc.isCancelled()));
                     return new AuthenticatedRequest<>(rpc, null);
                 });
-            }), io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), true, Function.identity(),
-            ignored -> CompletableFuture.completedFuture(null), null);
+            }), io.etcd.jetcd.api.lock.LockRequest.getDefaultInstance(), Function.identity(), Function.identity(),
+            ignored -> CompletableFuture.completedFuture(null), AbstractClientTest::noCleanup);
 
         try {
             requestCreated.get(5, TimeUnit.SECONDS);

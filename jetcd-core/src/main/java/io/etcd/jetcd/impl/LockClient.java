@@ -55,11 +55,10 @@ final class LockClient extends AbstractClient implements Lock {
             .setLease(leaseId)
             .build();
 
-        return executeCancellable(
+        return executeAcquisition(
             () -> grpc().auth().request(io.etcd.jetcd.api.lock.LockGrpcClient.Lock),
             request,
             response -> new LockResponse(response, namespace),
-            false,
             AbstractClient::originalFailure,
             response -> unlock(response.getKey()),
             () -> WaiterCleanup.cancel(grpc(), name, leaseId, ByteSequence.EMPTY));

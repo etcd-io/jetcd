@@ -134,8 +134,9 @@ class LeaseGrantTest {
         }
     }
 
-    @Test
-    void deadlineIncludesWaitingForAuthentication() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void skipsGrantAfterTimeoutOrCancellationDuringAuthentication(boolean cancel) throws Exception {
         var authentication = new CompletableFuture<GrpcServerResponse<io.etcd.jetcd.api.AuthenticateRequest, io.etcd.jetcd.api.AuthenticateResponse>>();
         var ttls = new ConcurrentLinkedQueue<Long>();
         handleAuthentication(request -> request.handler(message -> authentication.complete(request.response())));
@@ -148,9 +149,13 @@ class LeaseGrantTest {
             var password = SecureByteSequence.from("password");
             Client client = listen().user(user).password(password).build()) {
             var lease = client.getLeaseClient();
-            var grant = lease.grant(10, 2, TimeUnit.SECONDS);
+            var grant = lease.grant(10, cancel ? 30 : 2, TimeUnit.SECONDS);
             var response = authentication.get(5, TimeUnit.SECONDS);
-            assertDeadlineExceeded(grant);
+            if (cancel) {
+                assertThat(grant.cancel(false)).isTrue();
+            } else {
+                assertDeadlineExceeded(grant);
+            }
 
             var nextGrant = lease.grant(20);
             await(response.end(io.etcd.jetcd.api.AuthenticateResponse.newBuilder().setToken("token").build()));

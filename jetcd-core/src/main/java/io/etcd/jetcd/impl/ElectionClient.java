@@ -72,11 +72,10 @@ final class ElectionClient extends AbstractClient implements Election {
             .setLease(leaseId)
             .build();
 
-        return executeCancellable(
+        return executeAcquisition(
             () -> grpc().auth().request(io.etcd.jetcd.api.ElectionGrpcClient.Campaign),
             request,
             CampaignResponse::new,
-            false,
             ElectionClient::convertException,
             response -> resign(response.getLeader()),
             () -> WaiterCleanup.cancel(grpc(), electionName, leaseId, proposal));

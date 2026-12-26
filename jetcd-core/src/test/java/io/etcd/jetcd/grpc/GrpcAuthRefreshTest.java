@@ -263,13 +263,14 @@ class GrpcAuthRefreshTest {
         }
     }
 
-    @Test
-    void doesNotReplayCampaignOnAnAmbiguousFailure() throws Exception {
+    @ParameterizedTest
+    @EnumSource(value = GrpcStatus.class, names = { "UNKNOWN", "UNAVAILABLE" })
+    void doesNotReplayCampaignOnAnAmbiguousFailure(GrpcStatus status) throws Exception {
         try (Client client = builder.build()) {
             var campaign = client.getElectionClient().campaign(KEY, 42, KEY);
             replyWithToken(next(authCalls), "original");
             String message = "storage error mentioning " + Errors.INVALID_AUTH_TOKEN_ERROR_MESSAGE;
-            await(next(campaignCalls).response().status(GrpcStatus.UNKNOWN).statusMessage(message).end());
+            await(next(campaignCalls).response().status(status).statusMessage(message).end());
             assertThatThrownBy(() -> campaign.get(5, TimeUnit.SECONDS)).cause()
                 .isInstanceOf(EtcdException.class).hasMessage(message);
             assertThat(authenticationCount).hasValue(1);
