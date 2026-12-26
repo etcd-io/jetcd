@@ -17,16 +17,38 @@
 package io.etcd.jetcd.grpc;
 
 import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 
 import io.etcd.jetcd.Client;
+import io.vertx.core.Vertx;
+import io.vertx.core.VertxOptions;
 import io.vertx.core.http.HttpClientOptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GrpcTransportOptionsTest {
+    @Test
+    void prefersAvailableNativeTransportForOwnedInstancesOnly() throws Exception {
+        var preferred = Vertx.vertx(new VertxOptions().setPreferNativeTransport(true));
+        var external = Vertx.vertx(new VertxOptions().setPreferNativeTransport(false));
+        var builder = Client.builder("http://localhost:2379");
+        var owned = new GrpcService(builder);
+        var shared = new GrpcService(builder.vertx(external));
+        try {
+            assertThat(owned.vertx().isNativeTransportEnabled()).isEqualTo(preferred.isNativeTransportEnabled());
+            assertThat(shared.vertx()).isSameAs(external);
+            assertThat(shared.vertx().isNativeTransportEnabled()).isFalse();
+        } finally {
+            owned.close().get(5, TimeUnit.SECONDS);
+            shared.close().get(5, TimeUnit.SECONDS);
+            external.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            preferred.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test
     void dedicatedConnectTimeoutOverridesOnlyTheTcpTimeout() {
         var supplied = new HttpClientOptions().setSsl(true).setUseAlpn(true).setConnectTimeout(1000)

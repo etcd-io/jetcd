@@ -71,7 +71,7 @@ public final class GrpcService {
         this.closeVertx = builder.vertx() == null;
         this.vertx = builder.vertx() != null
             ? builder.vertx()
-            : Vertx.vertx(new VertxOptions().setUseDaemonThread(true));
+            : Vertx.vertx(new VertxOptions().setUseDaemonThread(true).setPreferNativeTransport(true));
         this.auth = new GrpcAuth(this);
 
         // Use memoizing suppliers for thread-safe lazy initialization

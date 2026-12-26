@@ -45,7 +45,7 @@ try (SecureByteSequence user = SecureByteSequence.from(username);
 }
 ```
 
-Remove calls to `useVertx()`. If you pass a Vert.x instance with `vertx(vertx)`, the application owns that instance. Close the jetcd client before shutting down the shared Vert.x instance.
+Remove calls to `useVertx()`. When jetcd creates Vert.x, it prefers native transport if available and otherwise uses NIO. If you pass a Vert.x instance with `vertx(vertx)`, the application owns that instance. Close the jetcd client before shutting down the shared Vert.x instance.
 
 ## Configure connection timing
 
