@@ -16,122 +16,21 @@
 
 package io.etcd.jetcd.watch;
 
-import java.time.Duration;
-
 /**
- * Context information about a retry attempt.
+ * A watch reconnection attempt.
  *
- * @param type         type of retry operation
- * @param attemptCount current attempt number
- * @param maxAttempts  maximum number of attempts
- * @param nextDelay    delay until next retry
- * @param cause        exception that triggered the retry
+ * @param attemptCount current retry number, starting at one
+ * @param maxAttempts  configured retry limit, or -1 for unlimited retries
+ * @param cause        failure that triggered this retry
  */
-public record RetryContext(
-    RetryType type,
-    int attemptCount,
-    int maxAttempts,
-    Duration nextDelay,
-    Throwable cause) {
+public record RetryContext(int attemptCount, int maxAttempts, Throwable cause) {
 
     /**
-     * The type of operation being retried.
-     */
-    public enum RetryType {
-        /**
-         * Stream resume retry (connection/stream failure).
-         */
-        RESUME,
-        /**
-         * Progress request retry (write stream not ready).
-         */
-        PROGRESS_REQUEST
-    }
-
-    /**
-     * True if this is the last retry attempt.
+     * Checks whether this retry reaches the configured limit.
      *
-     * @return true if this is the last attempt
+     * @return true for the last retry, always false for unlimited retries
      */
     public boolean isLastAttempt() {
         return maxAttempts >= 0 && attemptCount >= maxAttempts;
-    }
-
-    /**
-     * Creates a builder for the specified retry type.
-     *
-     * @param  type the retry type
-     * @return      a new builder
-     */
-    public static Builder of(RetryType type) {
-        return new Builder(type);
-    }
-
-    /**
-     * Builder for RetryContext.
-     */
-    public static final class Builder {
-        private final RetryType type;
-        private int attemptCount;
-        private int maxAttempts;
-        private Duration nextDelay;
-        private Throwable cause;
-
-        private Builder(RetryType type) {
-            this.type = type;
-        }
-
-        /**
-         * Sets the attempt count.
-         *
-         * @param  attemptCount the attempt count
-         * @return              this builder
-         */
-        public Builder attemptCount(int attemptCount) {
-            this.attemptCount = attemptCount;
-            return this;
-        }
-
-        /**
-         * Sets the maximum attempts.
-         *
-         * @param  maxAttempts the maximum attempts
-         * @return             this builder
-         */
-        public Builder maxAttempts(int maxAttempts) {
-            this.maxAttempts = maxAttempts;
-            return this;
-        }
-
-        /**
-         * Sets the next delay.
-         *
-         * @param  nextDelay the next delay
-         * @return           this builder
-         */
-        public Builder nextDelay(Duration nextDelay) {
-            this.nextDelay = nextDelay;
-            return this;
-        }
-
-        /**
-         * Sets the cause.
-         *
-         * @param  cause the cause
-         * @return       this builder
-         */
-        public Builder cause(Throwable cause) {
-            this.cause = cause;
-            return this;
-        }
-
-        /**
-         * Builds the RetryContext.
-         *
-         * @return the retry context
-         */
-        public RetryContext build() {
-            return new RetryContext(type, attemptCount, maxAttempts, nextDelay, cause);
-        }
     }
 }

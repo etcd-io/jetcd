@@ -161,13 +161,8 @@ final class WatchReconnectionManager {
                     return;
                 }
 
-                RetryContext ctx = RetryContext.of(RetryContext.RetryType.RESUME)
-                    .attemptCount(e.getAttemptCount())
-                    .maxAttempts(option.maxReconnectAttempts())
-                    .cause(e.getLastException())
-                    .build();
-
-                Exceptions.quietly(() -> onRetry.accept(ctx));
+                var retry = new RetryContext(e.getAttemptCount(), option.maxReconnectAttempts(), e.getLastException());
+                Exceptions.quietly(() -> onRetry.accept(retry));
             })
             .build();
     }

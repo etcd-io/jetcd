@@ -353,13 +353,9 @@ public class WatchReconnectionManagerTest {
 
     @Test
     public void testCustomReconnectionParameters() throws Exception {
-        AtomicInteger retryCount = new AtomicInteger(0);
+        var retries = new CopyOnWriteArrayList<RetryContext>();
+        var failure = new IllegalStateException("disconnected");
         CountDownLatch latch = new CountDownLatch(1);
-
-        Watch.Listener listener = createListener(ctx -> {
-            retryCount.incrementAndGet();
-            assertThat(ctx.maxAttempts()).isEqualTo(3);
-        });
 
         WatchOption option = WatchOption.builder()
             .withMaxReconnectAttempts(3)
@@ -368,13 +364,9 @@ public class WatchReconnectionManagerTest {
             .withReconnectJitter(Duration.ofMillis(50))
             .build();
 
-        WatchReconnectionManager manager = new WatchReconnectionManager(vertx.getOrCreateContext(), option, listener::onRetry,
-            stateMachine);
-
+        var manager = new WatchReconnectionManager(vertx.getOrCreateContext(), option, retries::add, stateMachine);
         manager.attemptReconnection(
-            () -> {
-                throw new RuntimeException("Always fails");
-            },
+            () -> CompletableFuture.failedFuture(failure),
             new WatchReconnectionManager.ReconnectionCallback() {
                 @Override
                 public void onReconnectSucceeded() {
@@ -388,7 +380,11 @@ public class WatchReconnectionManagerTest {
             });
 
         assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
-        assertThat(retryCount.get()).isEqualTo(3); // Exactly 3 retries as configured
+        assertThat(retries).containsExactly(
+            new RetryContext(1, 3, failure),
+            new RetryContext(2, 3, failure),
+            new RetryContext(3, 3, failure));
+        assertThat(retries).extracting(RetryContext::isLastAttempt).containsExactly(false, false, true);
     }
 
     private WatchStateMachine createStateMachine() {

@@ -121,6 +121,12 @@ If you used an earlier Vert.x snapshot, recompile watch listeners against the
 `WatchState` enum. Replace record checks such as `state instanceof WatchState.Watching`
 with `state == WatchState.WATCHING`.
 
+Watch reconnection callbacks now report the retry number, retry limit and cause.
+If you constructed retry contexts in an earlier snapshot, use
+`new RetryContext(attemptCount, maxAttempts, cause)` in place of the builder.
+Remove calls to `type()` and `nextDelay()`. Only reconnections trigger
+`onRetry`, and the callback never supplied a delay.
+
 If your application inspected `io.grpc.Status` for etcd operation failures, handle `EtcdException` and its `getErrorCode()` instead. A failed `CompletableFuture` may wrap the exception.
 
 Election calls report `NoLeaderException` or `NotLeaderException` for the corresponding etcd response. Any other RPC failure carries its original status, server message, and cause in an `EtcdException`.
