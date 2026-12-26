@@ -62,7 +62,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WatchReconnectRevisionTest {
     @ParameterizedTest
     @CsvSource({
-            "0, false, 10", // Live watch before its first event
+            "-1, false, 11",
+            "0, false, 11", // Live watch before its first event
             "5, false, 5", // Watch requested from an explicit revision
             "35, false, 35", // Watch requested ahead of the server's current revision
             "0, true, 12" // Live watch after delivering revision 11
@@ -83,15 +84,36 @@ class WatchReconnectRevisionTest {
             if (sendInitialEvent) {
                 deliverEvent(initial, responses, key, 11);
             }
-            await(initial.stream().end());
+            await(initial.connection().close());
 
             var interruptedReplay = nextSubscription(subscriptions, expectedResumeRevision);
             acknowledge(interruptedReplay, responses, 30);
-            await(interruptedReplay.stream().end());
+            await(interruptedReplay.connection().close());
 
             var resumed = nextSubscription(subscriptions, expectedResumeRevision);
             acknowledge(resumed, responses, 30);
             deliverEvent(resumed, responses, key, Math.max(12, expectedResumeRevision));
+            assertThat(watcher.isClosed()).isFalse();
+        } finally {
+            await(vertx.close());
+        }
+    }
+
+    @Test
+    void progressResumesAfterTheConfirmedRevision() throws Exception {
+        var vertx = Vertx.vertx();
+        BlockingQueue<Subscription> subscriptions = new LinkedBlockingQueue<>();
+        BlockingQueue<WatchResponse> responses = new LinkedBlockingQueue<>();
+        var option = WatchOption.builder().withCreateNotify(true).withProgressNotify(true).build();
+        try (Client client = startServer(vertx, subscriptions).build();
+            var watcher = client.getWatchClient().watch(TestUtil.bytesOf("key"), option, responses::add)) {
+            var initial = nextSubscription(subscriptions, 0);
+            acknowledge(initial, responses, 10);
+            await(initial.stream().write(io.etcd.jetcd.api.WatchResponse.newBuilder().setWatchId(1)
+                .setHeader(io.etcd.jetcd.api.ResponseHeader.newBuilder().setRevision(25)).build()));
+            assertThat(nextResponse(responses).isProgressNotify()).isTrue();
+            await(initial.connection().close());
+            acknowledge(nextSubscription(subscriptions, 26), responses, 30);
             assertThat(watcher.isClosed()).isFalse();
         } finally {
             await(vertx.close());
@@ -115,7 +137,7 @@ class WatchReconnectRevisionTest {
             assertThat(initial.request().getFragment()).isTrue();
             acknowledge(initial, responses, 30);
             writeEvent(initial, first, 12, true);
-            await(initial.stream().end());
+            await(initial.connection().close());
 
             var resumed = nextSubscription(subscriptions, 12);
             acknowledge(resumed, responses, 30);
@@ -128,7 +150,7 @@ class WatchReconnectRevisionTest {
             assertThat(response.getEvents()).extracting(event -> event.keyValue().getKey())
                 .containsExactly(first, second, third);
 
-            await(resumed.stream().end());
+            await(resumed.connection().close());
             acknowledge(nextSubscription(subscriptions, 13), responses, 30);
             assertThat(watcher.isClosed()).isFalse();
         } finally {

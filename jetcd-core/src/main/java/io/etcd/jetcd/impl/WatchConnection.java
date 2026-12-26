@@ -293,8 +293,8 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
             }
             case WatchResponseProcessor.Result.Created(long rev, boolean shouldNotify) -> {
                 // Only a live watch needs an initial revision. Replay can still follow this acknowledgment.
-                if (revision == 0) {
-                    revision = rev;
+                if (revision <= 0 && rev > 0) {
+                    revision = rev + 1;
                 }
                 stateMachine.watchCreated();
                 if (shouldNotify) {
@@ -305,7 +305,8 @@ final class WatchConnection implements Watch.Watcher, WatchStream.Handler {
             case WatchResponseProcessor.Result.Canceled(Throwable error) -> {
                 stateMachine.watchCanceled(error);
             }
-            case WatchResponseProcessor.Result.Progress progress -> deliver(response, Math.max(revision, progress.revision()));
+            case WatchResponseProcessor.Result.Progress progress ->
+                deliver(response, progress.revision() > 0 ? Math.max(revision, progress.revision() + 1) : revision);
             case WatchResponseProcessor.Result.Events(long newRevision) -> deliver(response, newRevision);
             case WatchResponseProcessor.Result.Ignored() -> {
                 // No action needed
